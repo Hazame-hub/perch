@@ -9,6 +9,9 @@ use std::time::Duration;
 
 pub struct Server { pub addr: SocketAddr }
 
+/// Dernier appel accepté de l'extension (ms epoch, 0 = jamais) : montré dans l'encoche.
+pub static LAST_OK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 #[derive(Clone)]
 pub struct Opts { pub extension_id: String, pub name: String }
 
@@ -97,6 +100,7 @@ fn handle(s: TcpStream, q: &Queue, p: &Plans, o: &Opts) -> std::io::Result<()> {
         log_refus(why, &r);
         return send(&s, 403, json!({ "error": format!("refusé ({why})") }));
     }
+    LAST_OK.store(chrono::Local::now().timestamp_millis(), std::sync::atomic::Ordering::Relaxed);
     match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/wlp/v1/ping") => send(&s, 200, json!({ "app": "notch", "version": super::PROTOCOL_VERSION, "name": o.name })),
         ("GET", "/wlp/v1/entries") => send(&s, 200, json!({ "entries": q.pending() })),
