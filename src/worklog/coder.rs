@@ -24,8 +24,9 @@ fn ms(v: &serde_json::Value) -> Option<i64> {
 
 /// Réponse de GET /api/v2/workspaces?q=owner:me
 pub fn parse_workspaces(body: &str) -> Option<Vec<Ws>> {
-    let v: serde_json::Value = serde_json::from_str(body).ok()?;
-    let list = v["workspaces"].as_array()?;
+    let v: serde_json::Value = serde_json::from_str(body.trim_start_matches('\u{feff}')).ok()?;
+    // API : {"workspaces":[…]} ; CLI (« coder list -o json ») : […]
+    let list = v.as_array().or_else(|| v["workspaces"].as_array())?;
     Some(list.iter().filter_map(|w| {
         let b = &w["latest_build"];
         Some(Ws { id: w["id"].as_str()?.to_string(), name: w["name"].as_str()?.to_string(), status: b["status"].as_str().unwrap_or("").to_string(),
@@ -39,6 +40,9 @@ pub fn extend_body(t: i64) -> String {
     let d = Utc.timestamp_millis_opt(t).single().unwrap_or_else(Utc::now);
     serde_json::json!({ "deadline": d.to_rfc3339_opts(SecondsFormat::Secs, true) }).to_string()
 }
+/// Argument de « coder schedule extend <espace> <durée depuis maintenant> » pour arriver à `to`.
+pub fn extend_arg(now: i64, to: i64) -> String { format!("{}m", ((to - now).max(60_000) + 59_999) / 60_000) }
+
 /// Adresse acceptée : https seulement (le jeton ne part jamais en clair).
 pub fn url_ok(base: &str) -> bool {
     let b = base.trim();
@@ -87,6 +91,12 @@ mod tests {
         assert_eq!(extend_body(d), r#"{"deadline":"2026-12-15T18:30:00Z"}"#);
         assert_eq!(list_url("https://coder.example.com/ "), "https://coder.example.com/api/v2/workspaces?q=owner%3Ame");
         assert!(url_ok("https://coder.example.com") && !url_ok("http://coder.example.com"));
+    }
+    #[test]
+    fn sortie_cli() {
+        let b = r#"[{"id":"a1","name":"dev","latest_build":{"status":"running","deadline":"2026-12-15T18:30:00Z"}}]"#;
+        assert_eq!(parse_workspaces(b).unwrap()[0].name, "dev");
+        assert_eq!(extend_arg(1_000, 1_000 + 61 * 60_000 + 1), "62m");
     }
     #[test]
     fn base64() {

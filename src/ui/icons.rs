@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon { Alarm, Play, Pause, Next, Prev, Edit, List, Break, Check, Circle, Stop, Calendar, Target, Note, Clip, Back, Close,
     Volume, Mute, Sun, Mic, MicOff, Cam, File, Terminal, Mirror, Download, Bell, Headset,
-    Bolt, Gear, Lock, Chart, Tomato }
+    Bolt, Gear, Lock, Chart, Tomato, Plus }
 
 fn tri(p: &egui::Painter, a: Pos2, b: Pos2, c: Pos2, col: Color32) {
     p.add(Shape::convex_polygon(vec![a, b, c], col, Stroke::NONE));
@@ -164,6 +164,11 @@ pub fn paint(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.add(Shape::line(vec![c + vec2(-0.30 * s, 0.0), c + vec2(-0.08 * s, 0.24 * s), c + vec2(0.34 * s, -0.26 * s)], Stroke::new(0.12 * s, col)));
         }
         Icon::Circle => { p.circle_stroke(c, 0.30 * s, Stroke::new(0.08 * s, col)); }
+        Icon::Plus => {
+            let k = Stroke::new(0.13 * s, col);
+            p.line_segment([c - vec2(0.36 * s, 0.0), c + vec2(0.36 * s, 0.0)], k);
+            p.line_segment([c - vec2(0.0, 0.36 * s), c + vec2(0.0, 0.36 * s)], k);
+        }
         Icon::Stop => { p.rect_filled(Rect::from_center_size(c, vec2(0.56 * s, 0.56 * s)), 0.10 * s, col); }
         Icon::Calendar => {
             let b = Rect::from_center_size(c + vec2(0.0, 0.04 * s), vec2(0.72 * s, 0.64 * s));

@@ -13,12 +13,82 @@ pub(crate) struct Coder {
     /// (adresse, jeton déchiffré) : en mémoire seulement.
     creds: Arc<Mutex<Option<(String, String)>>>,
     kick: Arc<AtomicBool>,
+    pub cli: Option<Cli>,
     warned: Vec<(String, i64)>,
     pub url_edit: String,
     pub token_edit: String,
 }
 
 const PREFIX: &str = "dpapi:";
+
+/// Coder CLI déjà connecté sur ce PC (installé, ou celui de l'extension Coder de VS Code). Perch le lance et lit
+/// sa sortie : le jeton reste chez le CLI, Perch ne le lit jamais.
+#[derive(Clone, Debug)]
+pub(crate) struct Cli { pub exe: std::path::PathBuf, pub config: Option<std::path::PathBuf>, pub host: Option<String> }
+
+fn url_host(dir: &std::path::Path) -> Option<String> {
+    let u = std::fs::read_to_string(dir.join("url")).ok()?;
+    let u = u.trim();
+    Some(u.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string()).filter(|h| !h.is_empty())
+}
+
+pub(crate) fn find_cli() -> Option<Cli> {
+    let exe_name = if cfg!(windows) { "coder.exe" } else { "coder" };
+    // 1. dans le PATH (configuration par défaut : %APPDATA%\coderv2)
+    if let Some(path) = std::env::var_os("PATH") {
+        for d in std::env::split_paths(&path) {
+            let e = d.join(exe_name);
+            if e.is_file() {
+                let def = std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("coderv2"))
+                    .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config/coderv2")));
+                return Some(Cli { exe: e, host: def.as_deref().and_then(url_host), config: None });
+            }
+        }
+    }
+    // 2. le CLI téléchargé par l'extension Coder de VS Code, avec sa configuration (url + session) à côté
+    let base = std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("Code").join("User").join("globalStorage").join("coder.coder-remote");
+    let mut stack = vec![(base, 0)];
+    while let Some((d, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if p.is_dir() { if depth < 3 { stack.push((p, depth + 1)); } continue; }
+            if name.starts_with("coder-windows") && name.ends_with(".exe") {
+                let bin = p.parent()?.to_path_buf();
+                let cfg = [bin.clone(), bin.parent().map(|x| x.to_path_buf()).unwrap_or(bin.clone())].into_iter().find(|c| c.join("url").is_file());
+                let host = cfg.as_deref().and_then(url_host);
+                return Some(Cli { exe: p, config: cfg, host });
+            }
+        }
+    }
+    None
+}
+
+/// Lance le CLI sans fenêtre, 20 s au plus. Ok(sortie) si le code de retour est 0.
+fn run_cli(cli: &Cli, args: &[&str]) -> Result<String, String> {
+    let mut c = std::process::Command::new(&cli.exe);
+    if let Some(d) = &cli.config { c.arg("--global-config").arg(d); }
+    c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+    let mut child = c.spawn().map_err(|e| format!("CLI Coder : {e}"))?;
+    let t0 = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if t0.elapsed() > Duration::from_secs(20) => { let _ = child.kill(); return Err("CLI Coder : pas de réponse".into()); }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("CLI Coder : {e}")),
+        }
+    }
+    let out = child.wait_with_output().map_err(|e| format!("CLI Coder : {e}"))?;
+    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) }
+    else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let line = err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("erreur");
+        Err(if line.to_lowercase().contains("login") || line.contains("401") { "CLI Coder pas connecté : lance « coder login »".into() } else { format!("CLI Coder : {}", short(line, 80)) })
+    }
+}
 
 fn decrypt(saved: &str) -> Option<String> {
     let raw = coder::unb64(saved.strip_prefix(PREFIX)?)?;
@@ -29,17 +99,23 @@ impl Coder {
     pub fn start(cfg: &Config, ctx: &egui::Context) -> Coder {
         let creds = Arc::new(Mutex::new(None));
         if coder::url_ok(&cfg.coder_url) && let Some(t) = decrypt(&cfg.coder_token) { *creds.lock().unwrap() = Some((cfg.coder_url.trim().to_string(), t)); }
-        let c = Coder { st: Default::default(), creds, kick: Arc::new(AtomicBool::new(true)), warned: Vec::new(), url_edit: cfg.coder_url.clone(), token_edit: String::new() };
+        let cli = find_cli();
+        let c = Coder { st: Default::default(), creds, kick: Arc::new(AtomicBool::new(true)), cli: cli.clone(), warned: Vec::new(), url_edit: cfg.coder_url.clone(), token_edit: String::new() };
         let (st, creds, kick, ctx) = (c.st.clone(), c.creds.clone(), c.kick.clone(), ctx.clone());
         let _ = std::thread::Builder::new().name("perch-coder".into()).spawn(move || {
             let mut last = Instant::now() - Duration::from_secs(3600);
             loop {
                 std::thread::sleep(Duration::from_secs(2));
                 let due = kick.swap(false, Ordering::SeqCst) || last.elapsed() >= Duration::from_secs(120);
-                let Some((url, token)) = creds.lock().unwrap().clone() else { continue };
-                if !due { continue; }
+                let api = creds.lock().unwrap().clone();
+                if !due || (api.is_none() && cli.is_none()) { continue; }
                 last = Instant::now();
-                let r = ui::net::request("GET", &coder::list_url(&url), &[("Coder-Session-Token", &token), ("Accept", "application/json")], None);
+                // jeton saisi dans les réglages : l'API ; sinon le CLI déjà connecté
+                let r = match (&api, &cli) {
+                    (Some((url, token)), _) => ui::net::request("GET", &coder::list_url(url), &[("Coder-Session-Token", token), ("Accept", "application/json")], None),
+                    (None, Some(c)) => run_cli(c, &["list", "--output", "json"]).map(|b| (200, b)),
+                    (None, None) => continue,
+                };
                 let mut g = st.lock().unwrap();
                 match r {
                     Ok((200, body)) => match coder::parse_workspaces(&body) { Some(ws) => { g.ws = ws; g.err = None; } None => g.err = Some("réponse illisible".into()) },
@@ -53,16 +129,23 @@ impl Coder {
         });
         c
     }
-    pub fn configured(&self) -> bool { self.creds.lock().unwrap().is_some() }
+    pub fn configured(&self) -> bool { self.creds.lock().unwrap().is_some() || self.cli.is_some() }
 
     /// +1 h (dans un fil) ; la liste est relue juste après.
     pub fn extend(&self, w: &Ws, to: i64, done: impl FnOnce(Result<(), String>) + Send + 'static) {
-        let Some((url, token)) = self.creds.lock().unwrap().clone() else { return };
-        let (id, kick) = (w.id.clone(), self.kick.clone());
+        let api = self.creds.lock().unwrap().clone();
+        let cli = self.cli.clone();
+        if api.is_none() && cli.is_none() { return; }
+        let (id, name, kick) = (w.id.clone(), w.name.clone(), self.kick.clone());
         let _ = std::thread::spawn(move || {
-            let r = ui::net::request("PUT", &coder::extend_url(&url, &id), &[("Coder-Session-Token", &token)], Some(&coder::extend_body(to)));
+            let res = match (api, cli) {
+                (Some((url, token)), _) => match ui::net::request("PUT", &coder::extend_url(&url, &id), &[("Coder-Session-Token", &token)], Some(&coder::extend_body(to))) {
+                    Ok((c, _)) if (200..300).contains(&c) => Ok(()), Ok((c, b)) => Err(format!("erreur {c} {}", short(&b, 60))), Err(e) => Err(e) },
+                (None, Some(c)) => run_cli(&c, &["schedule", "extend", &name, &coder::extend_arg(now_ms(), to)]).map(|_| ()),
+                (None, None) => Err("Coder non configuré".into()),
+            };
             kick.store(true, Ordering::SeqCst);
-            done(match r { Ok((c, _)) if (200..300).contains(&c) => Ok(()), Ok((c, b)) => Err(format!("erreur {c} {}", short(&b, 60))), Err(e) => Err(e) });
+            done(res);
         });
     }
 }
@@ -130,6 +213,16 @@ impl App {
     /// Réglages : adresse https + jeton (chiffré par Windows, jamais affiché).
     pub(crate) fn coder_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
+        let has_token = !self.cfg.coder_token.is_empty();
+        if let Some(c) = &self.coder.cli && !has_token {
+            ui.horizontal(|ui| {
+                ui.label(rt("Coder").font(reg(13.0)).color(SUB));
+                let (d, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().circle_filled(d.center(), 4.0, pal().ok);
+                ui.label(rt(format!("CLI Coder trouvé{} : rien à configurer", c.host.as_ref().map(|h| format!(" · {h}")).unwrap_or_default())).font(reg(13.0)));
+            });
+            return false;
+        }
         ui.horizontal(|ui| {
             ui.label(rt("Coder").font(reg(13.0)).color(SUB));
             ui.add(egui::TextEdit::singleline(&mut self.coder.url_edit).hint_text(rt("https://coder.exemple.com").color(FAINT)).font(reg(13.0)).desired_width(210.0));

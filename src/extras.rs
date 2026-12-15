@@ -449,33 +449,63 @@ impl App {
     pub(crate) fn launcher_view(&mut self, ui: &mut egui::Ui) {
         self.header(ui, "Lanceur", "scripts et dernières commandes PowerShell");
         ui.add_space(6.0);
-        let r = ui.add(egui::TextEdit::singleline(&mut self.x.launch_q).hint_text(rt("Rechercher…").color(FAINT))
-            .font(reg(14.0)).desired_width(f32::INFINITY).margin(vec2(10.0, 6.0)));
+        let r = ui.add(egui::TextEdit::singleline(&mut self.x.launch_q).hint_text(rt("Rechercher un script ou une commande…").color(FAINT))
+            .font(reg(14.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
         if self.want_focus { r.request_focus(); self.want_focus = false; }
         let q = perch::worklog::plan::fold(&self.x.launch_q);
         let hit = |s: &str| q.split_whitespace().all(|w| perch::worklog::plan::fold(s).contains(w));
         let scripts: Vec<launcher::Script> = self.cfg.scripts.iter().filter(|s| hit(&s.name) || hit(&s.command)).cloned().collect();
-        let cmds: Vec<String> = self.x.cmds.iter().filter(|c| hit(c)).cloned().collect();
-        ui.add_space(4.0);
+        let cmds: Vec<String> = self.x.cmds.iter().filter(|c| hit(c)).take(30).cloned().collect();
+        // Entrée : le premier résultat (deux fois, comme un double clic, pour confirmer)
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(6.0);
         let mut run: Option<(String, String, Option<String>)> = None;
         let mut copy: Option<String> = None;
-        egui::ScrollArea::vertical().id_salt("lanceur").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
-            if scripts.is_empty() && cmds.is_empty() {
-                ui.label(rt(if self.cfg.scripts.is_empty() && self.x.cmds.is_empty() {
-                    "Aucun script ni historique. Ajoute des scripts dans config.json (clé « scripts »)."
-                } else { "Rien ne correspond" }).font(reg(12.5)).color(FAINT));
+        if enter {
+            let first = scripts.first().map(|s| (format!("script:{}", s.name), (s.command.clone(), s.shell.clone().unwrap_or_default(), s.cwd.clone())))
+                .or_else(|| cmds.first().map(|c| (format!("cmd:{c}"), (c.clone(), String::new(), None))));
+            if let Some((id, x)) = first {
+                if self.x.armed.as_ref().is_some_and(|(a, t)| *a == id && t.elapsed() < Duration::from_secs(4)) { run = Some(x); }
+                else { self.x.armed = Some((id, Instant::now())); r.request_focus(); }
             }
-            if !scripts.is_empty() { ui.label(rt("Scripts").font(bold(12.0)).color(SUB)); }
-            for s in &scripts {
-                let id = format!("script:{}", s.name);
-                if let Some(a) = self.launch_row(ui, &id, &s.name, &s.command) {
-                    if a { run = Some((s.command.clone(), s.shell.clone().unwrap_or_default(), s.cwd.clone())); } else { copy = Some(s.command.clone()); }
+        }
+        egui::ScrollArea::vertical().id_salt("lanceur").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
+            if scripts.is_empty() && cmds.is_empty() {
+                ui.add_space(10.0);
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
+                    icons::paint(ui.painter(), r, Icon::Terminal, FAINT);
+                    ui.label(rt(if self.cfg.scripts.is_empty() && self.x.cmds.is_empty() {
+                        "Aucun script ni historique. Ajoute des scripts dans config.json (clé « scripts »)."
+                    } else { "Rien ne correspond" }).font(reg(12.5)).color(FAINT));
+                });
+            }
+            // scripts : tuiles, trois par ligne
+            if !scripts.is_empty() {
+                ui.label(rt("Scripts").font(bold(12.0)).color(SUB));
+                let w = (ui.available_width() - 16.0) / 3.0;
+                for row in scripts.chunks(3) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        for s in row {
+                            let id = format!("script:{}", s.name);
+                            match self.launch_tile(ui, w, &id, &s.name, &s.command) {
+                                Some(true) => run = Some((s.command.clone(), s.shell.clone().unwrap_or_default(), s.cwd.clone())),
+                                Some(false) => copy = Some(s.command.clone()),
+                                None => {}
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
                 }
             }
-            if !cmds.is_empty() { ui.add_space(4.0); ui.label(rt("Dernières commandes").font(bold(12.0)).color(SUB)); }
-            for c in &cmds {
-                let id = format!("cmd:{c}");
-                if let Some(a) = self.launch_row(ui, &id, "", c) { if a { run = Some((c.clone(), String::new(), None)); } else { copy = Some(c.clone()); } }
+            if !cmds.is_empty() {
+                ui.add_space(4.0);
+                ui.label(rt("Dernières commandes").font(bold(12.0)).color(SUB));
+                for c in &cmds {
+                    let id = format!("cmd:{c}");
+                    match self.launch_row(ui, &id, c) { Some(true) => run = Some((c.clone(), String::new(), None)), Some(false) => copy = Some(c.clone()), None => {} }
+                }
             }
         });
         if let Some(c) = copy && self.clips.copy(Paste::Text(c.clone()), false) { self.toast(format!("Copié · {}", short(&c, 40)), pal().ok, 1.5); }
@@ -486,40 +516,71 @@ impl App {
             }
             self.x.armed = None;
         }
+        if self.x.armed.is_some() { ui.ctx().request_repaint_after(Duration::from_millis(250)); }
     }
 
-    /// Une ligne du lanceur. Renvoie Some(true) = lancer (second clic), Some(false) = copier.
-    fn launch_row(&mut self, ui: &mut egui::Ui, id: &str, name: &str, cmd: &str) -> Option<bool> {
-        let mut out = None;
-        let armed = self.x.armed.as_ref().is_some_and(|(a, t)| a == id && t.elapsed() < Duration::from_secs(4));
+    fn armed(&self, id: &str) -> bool { self.x.armed.as_ref().is_some_and(|(a, t)| a == id && t.elapsed() < Duration::from_secs(4)) }
+
+    /// Tuile de script : clic = prêt (« Cliquer pour lancer »), second clic = lancer ; icône copier dans le coin.
+    fn launch_tile(&mut self, ui: &mut egui::Ui, w: f32, id: &str, name: &str, cmd: &str) -> Option<bool> {
+        let armed = self.armed(id);
         let risky = launcher::risky(cmd);
-        ui.horizontal(|ui| {
-            let one = cmd.lines().next().unwrap_or(cmd);
-            if name.is_empty() { ui.label(rt(short(one, 50)).font(egui::FontId::monospace(12.5)).color(INK)).hover_tr(cmd); }
-            else {
-                ui.label(rt(short(name, 22)).font(bold(13.0)));
-                ui.label(rt(short(one, 30)).font(egui::FontId::monospace(11.5)).color(FAINT));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if armed { if risky { "Vraiment lancer ?" } else { "Confirmer" } } else { "Lancer" };
-                let b = ui.add(egui::Button::new(rt(label).font(bold(12.0)).color(if armed && risky { Color32::WHITE } else { INK }))
-                    .fill(if armed { if risky { pal().over.gamma_multiply(0.7) } else { pal().accent.gamma_multiply(0.45) } } else { FIELD }).corner_radius(12));
-                if b.clicked() {
-                    if armed { out = Some(true); } else { self.x.armed = Some((id.to_string(), Instant::now())); }
-                }
-                if ui.add(egui::Button::new(rt("Copier").font(reg(12.0)).color(SUB)).fill(FIELD).corner_radius(12)).clicked() { out = Some(false); }
-                if risky { ui.label(rt("⚠").font(bold(12.0)).color(pal().warn)); }
-            });
-        });
-        if armed { ui.ctx().request_repaint_after(Duration::from_millis(250)); }
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 58.0), egui::Sense::click());
+        let t = ui.ctx().animate_bool(resp.id, resp.hovered());
+        let p = ui.painter();
+        let edge = if armed { if risky { pal().over } else { pal().ok } } else { Color32::from_rgb(40, 40, 46) };
+        p.rect_filled(r, 14.0, Color32::from_rgb((24.0 + 10.0 * t) as u8, (24.0 + 10.0 * t) as u8, (28.0 + 10.0 * t) as u8));
+        p.rect_stroke(r, 14.0, Stroke::new(if armed { 1.5 } else { 1.0 }, edge), egui::StrokeKind::Inside);
+        let ic = Rect::from_min_size(r.min + vec2(10.0, 13.0), vec2(32.0, 32.0));
+        p.rect_filled(ic, 9.0, if risky { pal().warn.gamma_multiply(0.25) } else { pal().accent.gamma_multiply(0.22) });
+        icons::paint(p, ic.shrink(8.0), Icon::Terminal, if risky { pal().warn } else { pal().accent });
+        let tx = ic.right() + 10.0;
+        let room = ((r.right() - tx - 26.0) / 7.0).max(6.0) as usize;
+        p.text(pos2(tx, r.top() + 20.0), egui::Align2::LEFT_CENTER, short(name, room), bold(13.0), INK);
+        let second = if armed { tr(if risky { "Vraiment lancer ?" } else { "Cliquer pour lancer" }) } else { short(cmd.lines().next().unwrap_or(cmd), room) };
+        p.text(pos2(tx, r.top() + 39.0), egui::Align2::LEFT_CENTER, second, if armed { bold(11.5) } else { egui::FontId::monospace(11.0) }, if armed { edge } else { FAINT });
+        // copier, au survol
+        let cp = Rect::from_center_size(pos2(r.right() - 16.0, r.top() + 16.0), vec2(22.0, 22.0));
+        let over_copy = resp.hover_pos().is_some_and(|h| cp.contains(h));
+        if t > 0.0 { icons::paint(p, cp.shrink(4.0), Icon::Clip, if over_copy { INK } else { SUB.gamma_multiply(t) }); }
+        let resp = resp.hover_tr(cmd);
+        if resp.clicked() {
+            if over_copy { return Some(false); }
+            if armed { return Some(true); }
+            self.x.armed = Some((id.to_string(), Instant::now()));
+        }
+        None
+    }
+
+    /// Ligne de commande récente : texte à chasse fixe, ▶ et copier au survol. Some(true) = lancer, Some(false) = copier.
+    fn launch_row(&mut self, ui: &mut egui::Ui, id: &str, cmd: &str) -> Option<bool> {
+        let mut out = None;
+        let armed = self.armed(id);
+        let risky = launcher::risky(cmd);
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::hover());
+        let hov = ui.ctx().animate_bool(resp.id, resp.hovered() || armed);
+        if hov > 0.0 { ui.painter().rect_filled(r, 9.0, Color32::from_white_alpha((10.0 * hov) as u8)); }
+        let one = cmd.lines().next().unwrap_or(cmd);
+        ui.painter().text(pos2(r.left() + 10.0, r.center().y), egui::Align2::LEFT_CENTER, short(one, 62), egui::FontId::monospace(12.5), if risky { pal().warn } else { INK });
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink2(vec2(6.0, 2.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        child.spacing_mut().item_spacing.x = 4.0;
+        if armed {
+            let b = egui::Button::new(rt(if risky { "Vraiment lancer ?" } else { "Confirmer" }).font(bold(12.0)).color(Color32::WHITE))
+                .fill(if risky { pal().over.gamma_multiply(0.7) } else { pal().ok.gamma_multiply(0.55) }).corner_radius(11);
+            if child.add(b).clicked() { out = Some(true); }
+        } else if hov > 0.05 {
+            if icons::button(&mut child, Icon::Play, 12.0, "Lancer").clicked() { self.x.armed = Some((id.to_string(), Instant::now())); }
+            if icons::button(&mut child, Icon::Clip, 12.0, "Copier").clicked() { out = Some(false); }
+        }
+        resp.hover_tr(cmd);
         out
     }
 
-    /// Hauteur du lanceur : suit le nombre de lignes (scripts, titres de section, commandes), 300 px de liste au plus.
+    /// Hauteur du lanceur : tuiles de scripts (3 par ligne) + lignes de commandes, 320 px de liste au plus.
     pub(crate) fn launcher_h(&self) -> f32 {
-        let (a, b) = (self.cfg.scripts.len(), self.x.cmds.len());
-        let rows = (a + b) as f32 * 30.0 + if a > 0 { 22.0 } else { 0.0 } + if b > 0 { 26.0 } else { 0.0 };
-        122.0 + rows.clamp(30.0, 300.0)
+        let (a, b) = (self.cfg.scripts.len(), self.x.cmds.len().min(30));
+        let rows = a.div_ceil(3) as f32 * 62.0 + b as f32 * 30.0 + if a > 0 { 22.0 } else { 0.0 } + if b > 0 { 26.0 } else { 0.0 };
+        128.0 + rows.clamp(60.0, 320.0)
     }
 
     pub(crate) fn mirror_view(&mut self, ui: &mut egui::Ui) {

@@ -32,23 +32,38 @@ pub(crate) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
         .show(ui, |ui| { ui.set_width(ui.available_width()); add(ui) }).inner
 }
 
-/// Grand anneau (minuteur) avec texte au centre.
-fn big_ring(ui: &mut egui::Ui, size: f32, frac: f32, col: Color32, big: &str, small: &str) {
-    let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-    let p = ui.painter();
-    let rad = size / 2.0 - 5.0;
-    p.circle_stroke(r.center(), rad, Stroke::new(7.0, TRACK));
-    if frac > 0.0 {
-        let n = (80.0 * frac).ceil() as usize + 1;
-        let pts: Vec<egui::Pos2> = (0..n).map(|i| {
-            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac.min(1.0) * i as f32 / (n - 1) as f32;
-            r.center() + vec2(a.cos(), a.sin()) * rad
-        }).collect();
-        p.add(egui::Shape::line(pts, Stroke::new(7.0, col)));
+/// Barre à crans (minuteur) : des bâtonnets arrondis par groupes de 4, allumés pour le temps qui reste.
+/// `preview` : à l'arrêt, tout est allumé en plus doux.
+pub(crate) fn seg_bar(p: &egui::Painter, r: Rect, left: f32, col: Color32, n: usize, preview: bool) {
+    p.rect_filled(r, r.height() * 0.32, Color32::from_rgb(24, 24, 27));
+    p.rect_stroke(r, r.height() * 0.32, Stroke::new(1.5, col.gamma_multiply(0.55)), egui::StrokeKind::Inside);
+    let inner = r.shrink2(vec2(r.height() * 0.32, r.height() * 0.2));
+    let groups = n.div_ceil(4) as f32;
+    let gap_g = 7.0;
+    let gap = 3.0;
+    let w = ((inner.width() - gap_g * (groups - 1.0) - gap * (n as f32 - groups)) / n as f32).max(2.0);
+    let lit = (left.clamp(0.0, 1.0) * n as f32).ceil() as usize;
+    let mut x = inner.left();
+    for i in 0..n {
+        let on = i < lit;
+        let c = if on { if preview { col.gamma_multiply(0.55) } else { col } } else { col.gamma_multiply(0.12) };
+        p.rect_filled(Rect::from_min_size(pos2(x, inner.top()), vec2(w, inner.height())), w * 0.45, c);
+        x += w + if i % 4 == 3 { gap_g } else { gap };
     }
-    p.text(r.center() - vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, big, bold(size * 0.2), INK);
-    p.text(r.center() + vec2(0.0, size * 0.16), egui::Align2::CENTER_CENTER, tr(small), reg(11.5), SUB);
 }
+
+/// Bouton rond cerclé de couleur (arrêter, pause, lecture).
+pub(crate) fn round_btn(ui: &mut egui::Ui, d: f32, col: Color32, icon: Icon, enabled: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(d, d), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let t = ui.ctx().animate_bool(resp.id, enabled && resp.hovered());
+    let c = if enabled { col } else { col.gamma_multiply(0.3) };
+    let p = ui.painter();
+    p.circle_filled(r.center(), d / 2.0 - 1.0, Color32::from_rgb((30.0 + 14.0 * t) as u8, (30.0 + 14.0 * t) as u8, (33.0 + 14.0 * t) as u8));
+    p.circle_stroke(r.center(), d / 2.0 - 1.5, Stroke::new(2.0, c));
+    icons::paint(p, Rect::from_center_size(r.center(), vec2(d * 0.36, d * 0.36)), icon, if enabled { INK } else { FAINT });
+    resp
+}
+
 
 impl App {
     // ---------- onglets ----------
@@ -196,83 +211,79 @@ impl App {
 
     pub(crate) fn timer_tab(&mut self, ui: &mut egui::Ui) {
         let n = now_ms();
-        ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            if let Some(p) = self.m.pomo.clone() {
-                let work = p.phase == pomodoro::Phase::Work;
-                let col = if work { pal().pink } else { pal().ok };
-                let phase = if work { format!("Pomodoro n° {}", p.done + 1) } else { "Pause".into() };
-                big_ring(ui, 118.0, 1.0 - p.frac(n), if p.paused.is_some() { SUB } else { col }, &mmss(p.left_ms(n) as f64 / 1000.0), &phase);
-                ui.add_space(14.0);
-                ui.vertical(|ui| {
-                    ui.add_space(14.0);
-                    ui.label(rt(if p.paused.is_some() { "En pause" } else if work { "Concentration" } else { "Souffle un peu" }).font(reg(12.5)).color(SUB));
-                    ui.label(rt(short(self.focus.current.as_deref().unwrap_or("—"), 34)).font(bold(17.0)));
-                    ui.label(rt(format!("{} cycle{} fait{} · pause longue tous les {}", p.done, if p.done > 1 { "s" } else { "" }, if p.done > 1 { "s" } else { "" }, p.d.long_every)).font(reg(12.0)).color(FAINT));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let paused = p.paused.is_some();
-                        if pill(ui, if paused { "▶  Reprendre" } else { "Pause" }, true, true).clicked() { self.timer_toggle_pause(); }
-                        if pill(ui, "Remettre à zéro", false, true).hover_tr("Repartir pour une phase complète").clicked() { self.timer_reset(); }
-                        if pill(ui, "+5 min", false, true).clicked() && let Some(p) = self.m.pomo.as_mut() { p.add_min(5); }
-                        if pill(ui, "■  Arrêter", false, true).hover_tr("Arrêter et enregistrer le temps de travail").clicked() { self.pomo_stop(); }
-                    });
-                });
-            } else if let Some(r) = self.focus.run.clone() {
-                let el = self.focus.elapsed_ms(n);
-                let paused = self.focus.is_paused();
-                let goal = r.goal_min.map(|g| g as i64 * 60_000);
-                // avec objectif : compte à rebours ; libre : temps écoulé
-                let (big, frac) = match goal { Some(g) => (mmss((g - el).max(0) as f64 / 1000.0), 1.0 - el as f32 / g as f32), None => (mmss(el as f64 / 1000.0), (el % 3_600_000) as f32 / 3_600_000.0) };
-                big_ring(ui, 118.0, frac, if paused { SUB } else { pal().pink }, &big, &goal.map(|g| format!("sur {} min", g / 60_000)).unwrap_or_else(|| "écoulé".into()));
-                ui.add_space(14.0);
-                ui.vertical(|ui| {
-                    ui.add_space(14.0);
-                    ui.label(rt(if paused { "En pause" } else { "Minuteur en cours" }).font(reg(12.5)).color(SUB));
-                    ui.label(rt(short(&r.text, 34)).font(bold(17.0)));
-                    ui.label(rt(format!("{} de travail enregistrées à l'arrêt", mmss(el as f64 / 1000.0))).font(reg(12.0)).color(FAINT));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if pill(ui, if paused { "▶  Reprendre" } else { "Pause" }, true, true).clicked() { self.timer_toggle_pause(); }
-                        if pill(ui, "Remettre à zéro", false, true).hover_tr("Enregistre le temps déjà fait, puis repart de zéro").clicked() { self.timer_reset(); }
-                        if pill(ui, "■  Arrêter", false, true).hover_tr("Arrêter et enregistrer").clicked() { self.stop_run(); }
-                    });
-                });
-            } else {
-                // 1. choisir le mode, 2. un seul bouton Démarrer
-                let mode = self.m.timer_mode.min(2);
-                let (big, small) = match mode { 0 => (format!("{}:00", self.cfg.pomodoro_min), "Pomodoro".to_string()), 1 => ("50:00".into(), "concentration".into()), _ => ("0:00".into(), "chrono libre".into()) };
-                let (ring_r, _) = ui.allocate_exact_size(vec2(118.0, 118.0), egui::Sense::hover());
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ring_r));
-                big_ring(&mut child, 118.0, 0.0, pal().pink, &big, &small);
-                ui.add_space(14.0);
-                ui.vertical(|ui| {
-                    ui.add_space(6.0);
-                    let t = self.focus.current.clone();
-                    ui.horizontal(|ui| {
-                        ui.label(rt("Tâche").font(reg(12.5)).color(SUB));
-                        if t.is_some() && ui.add(egui::Label::new(rt("changer").font(reg(12.0)).color(pal().accent)).sense(egui::Sense::click())).clicked() { self.ask_task(more::After::Nothing); }
-                    });
-                    let l = ui.add(egui::Label::new(rt(short(t.as_deref().unwrap_or("Choisir une tâche…"), 34)).font(bold(17.0))
-                        .color(if t.is_some() { INK } else { pal().accent })).sense(egui::Sense::click()));
-                    if l.clicked() { self.ask_task(more::After::Nothing); }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for (i, label) in [(0u8, format!("Pomodoro {}", self.cfg.pomodoro_min)), (1, "50 min".to_string()), (2, "Libre".to_string())] {
-                            let on = mode == i;
-                            let b = egui::Button::new(rt(label).font(reg(12.5)).color(if on { INK } else { SUB }))
-                                .fill(if on { pal().pink.gamma_multiply(0.35) } else { FIELD }).corner_radius(12);
-                            if ui.add(b).clicked() { self.m.timer_mode = i; }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    if pill(ui, "▶  Démarrer", true, true).clicked() {
-                        match mode { 0 => self.pomo_start(), 1 => self.start_run(Some(50)), _ => self.start_run(None) }
-                    }
-                });
+        // ce qui est affiché : (titre, sous-titre, temps, part restante 0–1, couleur, état)
+        enum St { Idle, Running, Paused }
+        let (title, sub, time, left, col, st) = if let Some(p) = self.m.pomo.clone() {
+            let work = p.phase == pomodoro::Phase::Work;
+            let st = if p.paused.is_some() { St::Paused } else { St::Running };
+            let sub = if work { format!("Pomodoro n° {} · {} cycle{} fait{}", p.done + 1, p.done, if p.done > 1 { "s" } else { "" }, if p.done > 1 { "s" } else { "" }) } else { "Pause · souffle un peu".into() };
+            (self.focus.current.clone().unwrap_or_else(|| "—".into()), sub, mmss(p.left_ms(n) as f64 / 1000.0), 1.0 - p.frac(n), if work { pal().warn } else { pal().ok }, st)
+        } else if let Some(r) = self.focus.run.clone() {
+            let el = self.focus.elapsed_ms(n);
+            let st = if self.focus.is_paused() { St::Paused } else { St::Running };
+            match r.goal_min.map(|g| g as i64 * 60_000) {
+                Some(g) => (r.text, format!("Concentration · {} min", g / 60_000), mmss((g - el).max(0) as f64 / 1000.0), 1.0 - el as f32 / g as f32, pal().warn, st),
+                None => (r.text, "Chrono libre · une barre = 2 min 30".into(), mmss(el as f64 / 1000.0), (el % 3_600_000) as f32 / 3_600_000.0, pal().warn, st),
             }
+        } else {
+            let mode = self.m.timer_mode.min(2);
+            let (t, s) = match mode { 0 => (format!("{}:00", self.cfg.pomodoro_min), "Pomodoro"), 1 => ("50:00".into(), "Concentration"), _ => ("0:00".into(), "Chrono libre") };
+            (self.focus.current.clone().unwrap_or_default(), s.to_string(), t, if mode == 2 { 0.0 } else { 1.0 }, pal().warn, St::Idle)
+        };
+        let idle = matches!(st, St::Idle);
+        let paused = matches!(st, St::Paused);
+        // 1. tâche et temps
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let l = ui.add(egui::Label::new(rt(if title.is_empty() { "Choisir une tâche…".to_string() } else { short(&title, 40) }).font(bold(17.0))
+                    .color(if title.is_empty() { pal().accent } else { INK })).sense(egui::Sense::click())).hover_tr("Changer de tâche");
+                if l.clicked() { self.ask_task(more::After::Nothing); }
+                ui.label(rt(if paused { format!("En pause · {sub}") } else { sub.clone() }).font(reg(12.5)).color(SUB));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(rt(&time).font(bold(34.0)).color(if paused { SUB } else { INK }));
+            });
         });
+        ui.add_space(6.0);
+        // 2. commandes rondes + barre à crans
+        let mut act: Option<u8> = None; // 0 arrêter, 1 pause, 2 lecture, 3 +5
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if round_btn(ui, 40.0, pal().over, Icon::Stop, !idle).hover_tr("Arrêter et enregistrer").clicked() { act = Some(0); }
+            if round_btn(ui, 40.0, pal().warn, Icon::Pause, !idle && !paused).hover_tr("Pause").clicked() { act = Some(1); }
+            let w = ui.available_width() - 48.0;
+            let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), egui::Sense::hover());
+            seg_bar(ui.painter(), r, left, if paused || idle && left == 0.0 { SUB } else { col }, 24, idle);
+            let (icon, tip) = if idle { (Icon::Play, "Démarrer") } else if paused { (Icon::Play, "Reprendre") } else { (Icon::Plus, "+5 min") };
+            if round_btn(ui, 40.0, pal().ok, icon, true).hover_tr(tip).clicked() { act = Some(if idle || paused { 2 } else { 3 }); }
+        });
+        // 3. mode (à l'arrêt) ou remise à zéro (en cours)
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if idle {
+                let mode = self.m.timer_mode.min(2);
+                for (i, label) in [(0u8, format!("Pomodoro {}", self.cfg.pomodoro_min)), (1, "50 min".to_string()), (2, "Libre".to_string())] {
+                    let on = mode == i;
+                    let b = egui::Button::new(rt(label).font(reg(12.5)).color(if on { INK } else { SUB }))
+                        .fill(if on { pal().warn.gamma_multiply(0.3) } else { FIELD }).corner_radius(12);
+                    if ui.add(b).clicked() { self.m.timer_mode = i; }
+                }
+            } else if ui.add(egui::Button::new(rt("Remettre à zéro").font(reg(12.5)).color(SUB)).fill(FIELD).corner_radius(12))
+                .hover_tr(if self.m.pomo.is_some() { "Repartir pour une phase complète" } else { "Enregistre le temps déjà fait, puis repart de zéro" }).clicked() { self.timer_reset(); }
+        });
+        match act {
+            Some(0) => { if self.m.pomo.is_some() { self.pomo_stop(); } else { self.stop_run(); } }
+            Some(1) => self.timer_toggle_pause(),
+            Some(2) if idle => match self.m.timer_mode.min(2) { 0 => self.pomo_start(), 1 => self.start_run(Some(50)), _ => self.start_run(None) },
+            Some(2) => self.timer_toggle_pause(),
+            Some(3) => {
+                if let Some(p) = self.m.pomo.as_mut() { p.add_min(5); }
+                else if let Some(r) = self.focus.run.as_mut() { r.goal_min = r.goal_min.map(|g| g + 5); }
+            }
+            _ => {}
+        }
         ui.add_space(10.0);
         // aujourd'hui : temps saisi et objectif
         let (_, total) = self.today_summary();

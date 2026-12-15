@@ -311,10 +311,6 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         true
     }
-    /// Pendant le travail du Pomodoro : temps restant à côté du minuteur.
-    pub(crate) fn pomo_left(&self) -> Option<String> {
-        self.m.pomo.as_ref().filter(|p| p.phase == pomodoro::Phase::Work).map(|p| format!("reste {}", mmss(p.left_ms(now_ms()) as f64 / 1000.0)))
-    }
 
     // ---------- survol : troisième rangée ----------
 

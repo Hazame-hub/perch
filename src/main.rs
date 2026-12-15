@@ -835,15 +835,23 @@ impl App {
             return;
         }
         if let Some(r) = self.focus.run.clone() {
-            let el = self.focus.elapsed_ms(now_ms()) as f64 / 1000.0;
+            let n = now_ms();
+            let el = self.focus.elapsed_ms(n);
+            let paused = self.focus.is_paused();
+            // temps affiché et part restante : Pomodoro, objectif, ou chrono libre (une heure par tour)
+            let (time, left) = match (self.m.pomo.as_ref().filter(|p| p.phase == perch::worklog::pomodoro::Phase::Work), r.goal_min) {
+                (Some(p), _) => (mmss(p.left_ms(n) as f64 / 1000.0), 1.0 - p.frac(n)),
+                (None, Some(g)) => { let g = g as i64 * 60_000; (mmss((g - el).max(0) as f64 / 1000.0), 1.0 - el as f32 / g as f32) }
+                (None, None) => (mmss(el as f64 / 1000.0), (el % 3_600_000) as f32 / 3_600_000.0),
+            };
+            let col = if paused { SUB } else { pal().warn };
             ui.horizontal_centered(|ui| {
-                let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
-                let paused = self.focus.is_paused();
-                let pulse = if paused { 0.5 } else { 0.6 + 0.4 * (ui.input(|i| i.time) as f32 * 3.0).sin().abs() };
-                ui.painter().circle_filled(d.center(), 4.5, if paused { SUB } else { pal().pink.gamma_multiply(pulse) });
-                ui.label(rt(short(&r.text, 26)).font(reg(13.0)));
-                let left = if paused { Some("en pause".to_string()) } else { self.pomo_left() };
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(rt(left.unwrap_or_else(|| mmss(el))).font(bold(13.0)).color(if paused { SUB } else { pal().pink })); });
+                ui.label(rt(short(&r.text, 22)).font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(rt(if paused { "en pause".to_string() } else { time }).font(bold(13.0)).color(col));
+                    let (b, _) = ui.allocate_exact_size(vec2(66.0, 16.0), egui::Sense::hover());
+                    design::seg_bar(ui.painter(), b, left, col, 8, false);
+                });
             });
             return;
         }
