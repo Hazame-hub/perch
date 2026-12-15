@@ -820,8 +820,9 @@ impl App {
         let art = media.as_ref().and_then(|m| self.art_texture(ui.ctx(), m));
         let mc = self.music_color(pal().pink);
         let frac = self.frac();
-        let paused = self.paused();
-        let mins = ((self.next_at() - now_ms()) / 60_000).max(0);
+        let paused = self.paused() || !self.working;
+        // arrondi au supérieur : 20 min pile reste « 20 min », sans clignoter avec 19
+        let mins = ((self.next_at() - now_ms() + 59_999) / 60_000).max(0);
         ui.horizontal_centered(|ui| {
             match (&media, art) {
                 (Some(_), Some(tex)) => { ui.add(egui::Image::new(&tex).fit_to_exact_size(vec2(20.0, 20.0)).corner_radius(5)); }
@@ -830,7 +831,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match &media {
                     Some(m) => bars(ui, m.playing, 14.0, mc),
-                    None => { ui.label(RichText::new(if paused { "pause".to_string() } else { format!("{mins} min") }).font(reg(12.5)).color(SUB)); }
+                    None => { ui.label(RichText::new(if !self.working { "arrêté".to_string() } else if paused { "pause".to_string() } else { format!("{mins} min") }).font(reg(12.5)).color(SUB)); }
                 }
                 if let Some(b) = self.battery.filter(|b| !b.charging && b.percent <= 20) { ui.label(RichText::new(format!("{} %", b.percent)).font(bold(12.5)).color(pal().warn)); }
                 self.privacy_dots(ui);
