@@ -111,12 +111,14 @@ impl App {
         ui.spacing_mut().item_spacing.y = 8.0;
         self.call_row(ui);
         card(ui, |ui| {
-            self.focus_block(ui);
-            ui.add_space(4.0);
+            // une seule commande : Commencer (choix de la tâche) / Arrêter ; le minuteur n'apparaît ici que s'il tourne
+            if self.focus.run.is_some() || self.m.pomo.is_some() { self.focus_block(ui); ui.add_space(4.0); }
             self.worklog_block(ui, true);
-            ui.add_space(2.0);
-            let w = ui.available_width();
-            progress(ui, self.frac(), if self.paused() { FAINT } else { pal().accent }, w);
+            if self.working {
+                ui.add_space(2.0);
+                let w = ui.available_width();
+                progress(ui, self.frac(), if self.paused() { FAINT } else { pal().accent }, w);
+            }
         });
         if let Some(m) = self.music() { card(ui, |ui| self.media_block(ui, &m)); }
         let half = (ui.available_width() - 8.0) / 2.0;

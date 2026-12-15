@@ -841,17 +841,20 @@ impl App {
 
     /// Bloc « question » : anneau, prochaine échéance, actions, barre fine.
     fn worklog_block(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let big = if compact { 15.0 } else { 16.0 };
         if !self.working {
             ui.horizontal(|ui| {
                 ring(ui, if compact { 22.0 } else { 34.0 }, 0.0, FAINT);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new("Mode travail arrêté").font(bold(if compact { 13.5 } else { 16.0 })));
-                    ui.label(RichText::new("Aucune question tant que tu ne le lances pas").font(reg(12.5)).color(SUB));
+                    ui.label(RichText::new("Pas en train de travailler").font(bold(big)));
+                    ui.label(RichText::new("Aucune question tant que tu n'as pas commencé").font(reg(12.5)).color(SUB));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if pill(ui, "▶  Lancer", true, true).on_hover_text(format!("Une question toutes les {} min sur les tickets travaillés", self.cfg.interval_min)).clicked() { self.set_working(true); }
+                    if pill(ui, "▶  Commencer", true, true).on_hover_text(format!("Choisis ta tâche ; ensuite une question toutes les {} min", self.cfg.interval_min)).clicked() {
+                        self.ask_task(more::After::Work);
+                    }
                 });
             });
             return;
@@ -863,19 +866,20 @@ impl App {
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                let title = if self.focus.run.is_some() { "Question suspendue pendant le minuteur".to_string() }
-                    else if paused { format!("En pause jusqu'à {}", hm(self.sched.paused_until)) } else { format!("Prochaine question à {}", hm(self.next_at())) };
-                ui.label(RichText::new(title).font(bold(if compact { 13.5 } else { 16.0 })));
-                if !compact {
-                    let mut sub = format!("Depuis {}", hm(self.sched.since));
-                    if n > 0 { sub += &format!(" · {n} tâche{} prévue{}", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }); }
-                    if !self.last_answer.is_empty() { sub += &format!(" · {}", short(&self.last_answer, 26)); }
-                    ui.label(RichText::new(sub).font(reg(13.0)).color(SUB));
-                }
+                // la tâche en cours est le titre ; un clic pour en changer
+                let task = self.focus.current.clone();
+                let l = ui.add(egui::Label::new(RichText::new(short(task.as_deref().unwrap_or("Choisir une tâche…"), 34)).font(bold(big))
+                    .color(if task.is_some() { INK } else { pal().accent })).sense(egui::Sense::click())).on_hover_text("Changer de tâche");
+                if l.clicked() { self.ask_task(more::After::Nothing); }
+                let mut sub = if self.focus.run.is_some() { "Question suspendue pendant le minuteur".to_string() }
+                    else if paused { format!("En pause jusqu'à {}", hm(self.sched.paused_until)) } else { format!("Depuis {} · question à {}", hm(self.sched.since), hm(self.next_at())) };
+                if !compact && n > 0 { sub += &format!(" · {n} tâche{} prévue{}", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }); }
+                ui.label(RichText::new(sub).font(reg(12.5)).color(SUB));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 4.0;
                 let s = if compact { 15.0 } else { 18.0 };
+                if pill(ui, "■  Arrêter", false, true).on_hover_text("Fin du travail : plus de question (on te demande la dernière période)").clicked() { self.set_working(false); }
                 if paused {
                     if icons::button(ui, Icon::Play, s, "Reprendre").clicked() {
                         self.sched.paused_until = 0; self.sched.since = now_ms();
@@ -885,9 +889,8 @@ impl App {
                     self.sched.paused_until = now_ms() + 3_600_000;
                     self.island(Icon::Pause, format!("En pause · reprise à {}", hm(self.sched.paused_until)), pal().warn);
                 }
-                if icons::button(ui, Icon::Stop, s, "Arrêter le mode travail").clicked() { self.set_working(false); }
+                if icons::button(ui, Icon::Edit, s, "Noter maintenant").clicked() { self.open_ask(now_ms()); }
                 if n > 0 && icons::button(ui, Icon::List, s, "Tâches prévues aujourd'hui").clicked() { self.view = View::Tasks; }
-                if icons::button(ui, Icon::Edit, s, "Répondre maintenant").clicked() { self.open_ask(now_ms()); }
             });
         });
         if !compact {

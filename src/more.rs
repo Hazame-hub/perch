@@ -45,7 +45,7 @@ pub(crate) struct More {
 
 /// Ce qui démarre quand la tâche est choisie.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro }
+pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work }
 
 impl More {
     pub fn new(cfg: &Config, dir: &std::path::Path, clips_last: u64) -> More {
@@ -464,11 +464,12 @@ impl App {
             After::Pomodoro => { self.view = View::Collapsed; self.pomo_start(); }
             After::Timer(g) => { self.view = View::Collapsed; self.start_run(g); }
             After::Nothing => self.island(Icon::Target, format!("Tâche · {}", short(&t, 34)), pal().accent),
+            After::Work => { self.view = View::Collapsed; self.set_working(true); }
         }
         self.m.after = After::Nothing;
     }
     pub(crate) fn new_task_view(&mut self, ui: &mut egui::Ui) {
-        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question" };
+        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question", After::Work => "le mode travail démarre juste après" };
         self.header(ui, "Sur quoi vas-tu travailler ?", sub);
         ui.add_space(6.0);
         // propositions : ticket vu dans la fenêtre active, tâches prévues, puis tickets qui correspondent
@@ -514,7 +515,7 @@ impl App {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) { pick = Some(q.clone()); }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir" };
+            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir", After::Work => "Commencer" };
             if pill(ui, go, true, !q.is_empty()).clicked() { pick = Some(q.clone()); }
             if pill(ui, "Annuler", false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.view = View::Peek; }
             ui.label(RichText::new("Entrée = ligne choisie · Ctrl+Entrée = texte tel quel").font(reg(11.0)).color(FAINT));
