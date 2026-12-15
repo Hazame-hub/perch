@@ -439,6 +439,18 @@ fn notch_radius(r: Rect) -> f32 { (r.height() * 0.42).min(30.0).floor() }
 fn paint_notch(p: &egui::Painter, r: Rect) {
     let rad = notch_radius(r) as u8;
     p.rect_filled(r, CornerRadius { nw: 0, ne: 0, sw: rad, se: rad }, BG);
+    // finition Onyx : reflet qui s'efface vers le bas, et liseré très fin sur le pourtour
+    let sheen = (r.height() * 0.6).min(46.0);
+    let mut mesh = egui::Mesh::default();
+    let (top, bot) = (Color32::from_white_alpha(14), Color32::from_white_alpha(0));
+    mesh.colored_vertex(r.left_top(), top);
+    mesh.colored_vertex(r.right_top(), top);
+    mesh.colored_vertex(pos2(r.right(), r.top() + sheen), bot);
+    mesh.colored_vertex(pos2(r.left(), r.top() + sheen), bot);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(mesh));
+    p.rect_stroke(r, CornerRadius { nw: 0, ne: 0, sw: rad, se: rad }, Stroke::new(1.0, Color32::from_white_alpha(13)), egui::StrokeKind::Inside);
     let e = EAR.min(r.height() * 0.5);
     for (x, d) in [(r.left(), -1.0f32), (r.right(), 1.0)] {
         let corner = pos2(x, r.top());

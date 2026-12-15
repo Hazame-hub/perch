@@ -53,6 +53,7 @@ Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'exte
   la pause *Reprendre / +5 min de pause / Arrêter*.
 - **Plusieurs activités dans l'encoche repliée** : la principale à gauche, jusqu'à deux autres à droite (minuteur,
   réunion, appel, téléchargement, musique), par ordre d'importance.
+- **Finition Onyx** : reflet discret en haut de l'encoche et liseré très fin sur son pourtour.
 - **Anneau de réunion** : pendant une réunion, un anneau se remplit et l'encoche affiche le temps restant.
 
 ## Nouveautés v0.7 (finitions)
