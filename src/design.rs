@@ -124,11 +124,20 @@ impl App {
         if let Some(m) = self.music() { card(ui, |ui| self.media_block(ui, &m)); }
         self.coder_card(ui);
         let half = (ui.available_width() - 8.0) / 2.0;
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let col = egui::Layout::top_down(egui::Align::Min);
-            ui.allocate_ui_with_layout(vec2(half, 84.0), col, |ui| { ui.set_max_width(half); if card(ui, |ui| { ui.set_min_height(62.0); self.agenda_card(ui) }) { self.go_tab(View::Agenda); } });
-            ui.allocate_ui_with_layout(vec2(half, 84.0), col, |ui| { ui.set_max_width(half); card(ui, |ui| { ui.set_min_height(62.0); self.info_card(ui) }) });
+            // les deux cartes prennent la hauteur de la plus haute (mesurée à l'image précédente)
+            let hid = ui.scope_id().with("cartes-accueil-h");
+            let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or(62.0).max(62.0);
+            let mut need = 62.0f32;
+            ui.allocate_ui_with_layout(vec2(half, 84.0), col, |ui| { ui.set_max_width(half); if card(ui, |ui| {
+                let top = ui.cursor().top(); ui.set_min_height(h); let r = self.agenda_card(ui); need = need.max(ui.min_rect().bottom() - top); r
+            }) { self.go_tab(View::Agenda); } });
+            ui.allocate_ui_with_layout(vec2(half, 84.0), col, |ui| { ui.set_max_width(half); card(ui, |ui| {
+                let top = ui.cursor().top(); ui.set_min_height(h); self.info_card(ui); need = need.max(ui.min_rect().bottom() - top);
+            }) });
+            if (need - h).abs() > 0.5 { ui.data_mut(|d| d.insert_temp(hid, need)); ui.ctx().request_repaint(); }
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
