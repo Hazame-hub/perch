@@ -124,6 +124,10 @@ struct App {
     h: Spring,
     toast: Option<Toast>,
     hover_since: Option<Instant>,
+    /// Question en attente (fin de période) : un rappel discret, elle s'ouvre au survol.
+    ask_waiting: Option<i64>,
+    /// La question ouverte vient du rappel et n'a pas été touchée : elle se replie si la souris s'en va.
+    ask_soft: bool,
     /// Pendant une animation d'action, le survol ne rouvre pas l'encoche.
     hold_peek: Option<Instant>,
     /// La souris est entrée dans la vue affichée depuis son ouverture. Une vue plus petite que la précédente peut
@@ -197,7 +201,7 @@ impl App {
         let last_pending = queue.pending().len();
         Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: View::Collapsed, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, x, m,
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
-               hover_since: None, hold_peek: None, entered: false, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
+               hover_since: None, ask_waiting: None, ask_soft: false, hold_peek: None, entered: false, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
                battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None, notes, note_text: String::new(), clips, clip_q: String::new(), clip_filter: ClipFilter::All, clip_sel: 0, thumbs: Default::default() }
     }
 
@@ -233,7 +237,7 @@ impl App {
         self.toast = Some(Toast { text: text.into(), color, until: Instant::now() + Duration::from_secs_f32(secs), icon: None, born: Instant::now() });
     }
     fn open_ask(&mut self, end: i64) {
-        self.ask_end = end; self.sched.asking = true; self.view = View::Ask; self.want_focus = true;
+        self.ask_end = end; self.sched.asking = true; self.view = View::Ask; self.want_focus = true; self.ask_waiting = None; self.ask_soft = false;
         // la tâche en cours est proposée d'office : Entrée suffit si rien n'a changé (la liste attend une frappe)
         self.text = self.focus.current.clone().unwrap_or_default();
         self.sugg_sel = 0; self.list_open = false; self.list_hidden = !self.text.is_empty();
@@ -303,7 +307,16 @@ impl App {
             Action::Reset { from } => self.sched.since = from,
             // plein écran : la question attendra (elle revient au tick suivant, une fois l'écran libéré)
             Action::Ask { .. } if self.busy() => {}
-            Action::Ask { .. } => { let end = self.sched.period_end(&c); self.open_ask(end); }
+            Action::Ask { .. } => {
+                let end = self.sched.period_end(&c);
+                if self.cfg.ask_popup { self.open_ask(end); }
+                else if self.ask_waiting.is_none() {
+                    // pas de grand panneau qui surgit : un rappel discret, la question s'ouvre quand on survole
+                    self.sched.asking = true;
+                    self.ask_waiting = Some(end);
+                    self.island(Icon::Edit, format!("{} min à noter · survole l'encoche", ((end - self.sched.since) / 60_000).max(1)), pal().accent);
+                }
+            }
         }
         let d = today();
         if c.in_hours && self.morning_shown != d && !self.busy() && matches!(self.view, View::Collapsed | View::Peek) {
@@ -359,6 +372,7 @@ impl App {
         }
         self.sched.since = if now - self.ask_end < 5 * 60_000 { self.ask_end } else { now };
         self.sched.asking = false;
+        self.ask_waiting = None; self.ask_soft = false;
         self.view = View::Collapsed;
         if let Some(m) = done { self.island(Icon::Check, m, pal().ok); }
     }
@@ -597,10 +611,21 @@ impl eframe::App for App {
             let held = self.hold_peek.is_some_and(|t| Instant::now() < t);
             if !held { self.hold_peek = None; }
             if held && self.view == View::Collapsed { self.hover_since = Some(Instant::now()); ctx.request_repaint_after(Duration::from_millis(50)); }
-            else if self.view == View::Collapsed && since.elapsed() > Duration::from_millis(280) { self.view = View::Peek; }
+            else if self.view == View::Collapsed && since.elapsed() > Duration::from_millis(280) {
+                match self.ask_waiting {
+                    // la période compte jusqu'à maintenant si l'on répond en retard
+                    Some(e) => { self.open_ask(e.max(now_ms() - 60_000)); self.ask_soft = true; }
+                    None => self.view = View::Peek,
+                }
+            }
             else if self.view == View::Collapsed { ctx.request_repaint_after(Duration::from_millis(50)); }
         } else {
             self.hover_since = None;
+            if self.view == View::Ask && self.ask_soft && !self.x.hidden {
+                let l = *self.left_at.get_or_insert_with(Instant::now);
+                if l.elapsed() > Duration::from_millis(700) { self.ask_waiting = Some(self.ask_end); self.ask_soft = false; self.view = View::Collapsed; self.left_at = None; }
+                else { ctx.request_repaint_after(Duration::from_millis(50)); }
+            }
             let dragging = ctx.input(|i| !i.raw.hovered_files.is_empty());
             if (matches!(self.view, View::Peek | View::Timer | View::Agenda | View::Mirror | View::Settings) || (self.view == View::Summary && self.entered)
                 || (self.view == View::Remind && self.m.remind_text.is_empty()) || (self.view == View::Shelf && !dragging) || (self.view == View::Launcher && self.x.launch_q.is_empty())
@@ -721,6 +746,18 @@ impl App {
     fn collapsed_main(&mut self, ui: &mut egui::Ui) {
         if self.call_collapsed(ui) { return; }
         if self.pomo_collapsed(ui) { return; }
+        if let Some(end) = self.ask_waiting {
+            let mins = ((end.max(now_ms()) - self.sched.since) / 60_000).max(1);
+            ui.horizontal_centered(|ui| {
+                let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+                let pulse = 0.55 + 0.45 * (ui.input(|i| i.time) as f32 * 2.0).sin().abs();
+                ui.painter().circle_filled(d.center(), 4.5, pal().accent.gamma_multiply(pulse));
+                ui.label(RichText::new("À noter").font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new(format!("{mins} min")).font(bold(13.0)).color(pal().accent)); });
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(80));
+            return;
+        }
         if let Some(r) = self.focus.run.clone() {
             let el = self.focus.elapsed_ms(now_ms()) as f64 / 1000.0;
             ui.horizontal_centered(|ui| {
@@ -1152,7 +1189,7 @@ impl App {
         let hint = if tickets { "Clé ou titre d'un ticket (↓ : tous mes tickets), ou texte libre" } else { "ABC-123 revue de la MR, ou texte libre" };
         let r = ui.add(egui::TextEdit::singleline(&mut self.text).hint_text(RichText::new(hint).color(FAINT))
             .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
-        if r.changed() { self.sugg_sel = 0; self.list_hidden = false; }
+        if r.changed() { self.sugg_sel = 0; self.list_hidden = false; self.ask_soft = false; }
         // le champ prend le focus une fois ; la fenêtre ne vole pas le clavier : elle le prend quand on survole l'encoche
         if self.want_focus { r.request_focus(); self.want_focus = false; }
         let enter = keep_text || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -1239,9 +1276,15 @@ impl App {
         ui.horizontal(|ui| {
             let save = pill(ui, "Enregistrer", true, !self.text.trim().is_empty()).clicked();
             let same = !self.last_answer.is_empty() && pill(ui, "Même chose", false, true).clicked();
-            let skip = pill(ui, "Ignorer", false, true).clicked();
+            let skip = pill(ui, "Ignorer", false, true).on_hover_text("Rien à noter pour cette période").clicked();
+            let off = pill(ui, "Pas du travail", false, true).on_hover_text("Rien à noter, et pas de question pendant 1 h").clicked();
             if (save || enter) && !self.text.trim().is_empty() { let t = self.text.clone(); self.answer(Some(t)); }
             else if same { let t = self.last_answer.clone(); self.answer(Some(t)); }
+            else if off {
+                self.answer(None);
+                self.sched.paused_until = now_ms() + 3_600_000;
+                self.island(Icon::Pause, format!("Pas de question avant {}", hm(self.sched.paused_until)), pal().warn);
+            }
             else if skip || esc { self.answer(None); }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { 
                 let n = self.plans.ticket_count();

@@ -373,7 +373,7 @@ impl App {
         });
         ui.add_space(8.0);
         ui.label(RichText::new("Options").font(bold(12.5)).color(SUB));
-        let toggles: [(&str, fn(&mut Config) -> &mut bool); 9] = [
+        let toggles: [(&str, fn(&mut Config) -> &mut bool); 10] = [
             ("Carillon avec le réveil", |c| &mut c.alarm_sound),
             ("Musique en pause pendant les appels", |c| &mut c.pause_music_in_calls),
             ("Proposer le ticket vu dans la fenêtre active", |c| &mut c.detect_ticket),
@@ -383,6 +383,7 @@ impl App {
             ("Voyant VPN", |c| &mut c.vpn),
             ("Animation de charge", |c| &mut c.charge_animation),
             ("Se cacher en plein écran", |c| &mut c.hide_fullscreen),
+            ("Ouvrir la question tout de suite", |c| &mut c.ask_popup),
         ];
         egui::Grid::new("reglages").num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
             for (i, (label, f)) in toggles.iter().enumerate() {
