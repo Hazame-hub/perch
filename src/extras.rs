@@ -25,6 +25,8 @@ pub(crate) struct Extras {
     pub calls: CallTracker,
     /// Appel fini pas encore proposé (l'encoche était occupée).
     pending_call: Option<Call>,
+    /// Réunion de l'appel qu'on vient de demander (pour apprendre son ticket à la réponse).
+    pub call_meeting: Option<String>,
     /// Une appli est en plein écran : l'encoche est cachée et la question attend.
     pub hidden: bool,
     fs_at: Instant,
@@ -68,6 +70,7 @@ impl Extras {
             usage: Usage::default(),
             calls: CallTracker::default(),
             pending_call: None,
+            call_meeting: None,
             hidden: false,
             fs_at: Instant::now(),
             fs_since: None,
@@ -175,6 +178,7 @@ impl App {
     pub(crate) fn in_call(&self) -> bool { self.cfg.calls && self.x.calls.current(now_ms()).is_some() }
 
     fn call_ended(&mut self, c: Call) {
+        if self.call_autolog(c.start, c.end) { return; }
         let mins = (c.end - c.start) / 60_000;
         // une réunion de l'agenda recouvre l'appel : son titre ; sinon « Appel Teams »
         let label = self.plans.meetings_between(c.start, c.end).into_iter().next().map(|m| format!("Réunion : {}", m.title))

@@ -14,6 +14,7 @@ mod boost;
 mod upd;
 mod coderui;
 mod pamui;
+mod integr;
 
 use chrono::{Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -122,6 +123,7 @@ struct App {
     upd: upd::Updater,
     coder: coderui::Coder,
     pam: pamui::Pam,
+    ics: integr::Ics,
     coder_msg: Arc<std::sync::Mutex<Option<(bool, String)>>>,
     notices: perch::worklog::notify::Notices,
     guide_step: usize,
@@ -216,6 +218,7 @@ impl App {
         let upd = upd::Updater::start(cfg.update_check, &cc.egui_ctx);
         let coder = coderui::Coder::start(&cfg, &cc.egui_ctx);
         let pam = pamui::Pam::start(&cc.egui_ctx);
+        let ics = integr::Ics::start(&cfg, plans.clone(), &cc.egui_ctx);
         let notices = perch::worklog::notify::Notices::default();
         if cfg.notify {
             let c = cc.egui_ctx.clone();
@@ -228,7 +231,7 @@ impl App {
         let m = more::More::new(&cfg, &data_dir(), clips.store.lock().unwrap().items.iter().map(|c| c.id).max().unwrap_or(0));
         let notes = Notes::open(data_dir().join("notes.json"));
         let last_pending = queue.pending().len();
-        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: first_view, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, keys, upd, coder, pam, coder_msg: Default::default(), notices, guide_step: 0, review_edit: Default::default(), x, m,
+        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: first_view, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, keys, upd, coder, pam, ics, coder_msg: Default::default(), notices, guide_step: 0, review_edit: Default::default(), x, m,
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
                hover_since: None, ask_waiting: None, working: work_state_load(), ask_soft: false, hold_peek: None, entered: false, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
                battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None, notes, note_text: String::new(), clips, clip_q: String::new(), clip_filter: ClipFilter::All, clip_sel: 0, thumbs: Default::default() }
@@ -416,6 +419,7 @@ impl App {
             self.history.retain(|h| !h.eq_ignore_ascii_case(&t));
             self.history.insert(0, t.clone());
             self.history.truncate(30);
+            self.learn_meeting(&t);
             if !t.starts_with("Réunion : ") { self.focus.set_current(&t); }
             self.last_answer = t;
         }
@@ -620,6 +624,8 @@ fn pill(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Re
 }
 
 impl eframe::App for App {
+    /// En quittant : rendre à Windows son « Ne pas déranger » s'il a été allumé par le Pomodoro.
+    fn on_exit(&mut self) { if self.m.win_dnd { ui::winx::set_windows_dnd(false); } }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         // Windows : fenêtre opaque découpée (pas de transparence, qui peut s'afficher en blanc selon la carte graphique)
         if cfg!(windows) { BG.to_normalized_gamma_f32() } else { [0.0, 0.0, 0.0, 0.0] }

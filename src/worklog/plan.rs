@@ -24,6 +24,10 @@ pub struct Meeting {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub join: Option<String>,
 }
 
+/// Changement d'un ticket entre deux listes envoyées par l'extension.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TicketEvent { Assigned { key: String, summary: String }, Status { key: String, summary: String, status: String } }
+
 /// Ticket Jira « à moi » (assigné et ouvert, ou saisi récemment), envoyé par l'extension pour l'autocomplétion.
 /// Perch ne contacte jamais Jira : il ne connaît que ce que l'extension lui donne.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -38,7 +42,11 @@ pub struct Ticket {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct Stored { #[serde(default)] days: Vec<Day>, #[serde(default)] meetings: Vec<Meeting>, #[serde(default)] tickets: Vec<Ticket> }
+struct Stored { #[serde(default)] days: Vec<Day>, #[serde(default)] meetings: Vec<Meeting>, #[serde(default)] tickets: Vec<Ticket>,
+    /// Réunions lues par Perch lui-même dans le calendrier publié (lien ICS).
+    #[serde(default)] ics: Vec<Meeting>,
+    /// Changements de tickets vus à la dernière liste (« passé en revue », « assigné »), pas encore montrés.
+    #[serde(skip)] events: Vec<TicketEvent> }
 
 #[derive(Clone)]
 pub struct Plans { inner: Arc<Mutex<(PathBuf, Stored)>> }
@@ -65,14 +73,34 @@ impl Plans {
         Plans::save(&g)?;
         Ok(n)
     }
+    /// Réunions de l'extension et du calendrier ICS, triées, sans doublon (même début, même titre).
+    fn all_meetings(st: &Stored) -> Vec<Meeting> {
+        let mut v: Vec<Meeting> = st.meetings.iter().chain(st.ics.iter()).cloned().collect();
+        v.sort_by(|a, b| a.start.cmp(&b.start).then(b.join.is_some().cmp(&a.join.is_some())));
+        v.dedup_by(|a, b| a.start == b.start && a.title.eq_ignore_ascii_case(&b.title));
+        v
+    }
+    /// Remplace les réunions lues dans le calendrier ICS.
+    pub fn put_ics(&self, mut list: Vec<Meeting>) -> std::io::Result<usize> {
+        list.retain(|m| m.end > m.start && !m.title.is_empty());
+        for m in &mut list { if m.join.as_deref().is_some_and(|u| !u.starts_with("https://")) { m.join = None; } }
+        list.truncate(300);
+        let mut g = self.inner.lock().unwrap();
+        let n = list.len();
+        g.1.ics = list;
+        Plans::save(&g)?;
+        Ok(n)
+    }
     /// Prochaine réunion pas encore finie à `now` (ms).
     pub fn next_meeting(&self, now: i64) -> Option<Meeting> {
-        self.inner.lock().unwrap().1.meetings.iter().find(|m| m.end > now).cloned()
+        Plans::all_meetings(&self.inner.lock().unwrap().1).into_iter().find(|m| m.end > now)
     }
     /// Réunions qui recouvrent la période [a, b].
     pub fn meetings_between(&self, a: i64, b: i64) -> Vec<Meeting> {
-        self.inner.lock().unwrap().1.meetings.iter().filter(|m| m.start < b && m.end > a).cloned().collect()
+        Plans::all_meetings(&self.inner.lock().unwrap().1).into_iter().filter(|m| m.start < b && m.end > a).collect()
     }
+    /// Changements de tickets pas encore montrés (vidés à la lecture).
+    pub fn take_events(&self) -> Vec<TicketEvent> { std::mem::take(&mut self.inner.lock().unwrap().1.events) }
     /// Remplace les jours reçus, garde les autres (14 derniers jours au plus).
     pub fn put(&self, days: Vec<Day>) -> std::io::Result<usize> {
         let mut g = self.inner.lock().unwrap();
@@ -99,6 +127,9 @@ impl Plans {
         list.truncate(500);
         let mut g = self.inner.lock().unwrap();
         let n = list.len();
+        let ev = ticket_events(&g.1.tickets, &list);
+        g.1.events.extend(ev);
+        g.1.events.truncate(20);
         g.1.tickets = list;
         Plans::save(&g)?;
         Ok(n)
@@ -113,6 +144,23 @@ impl Plans {
     pub fn has_tickets(&self) -> bool { self.ticket_count() > 0 }
     /// Tickets qui correspondent à ce qui est tapé (voir [`suggest`]).
     pub fn suggest(&self, query: &str, n: usize) -> Vec<Ticket> { suggest(&self.inner.lock().unwrap().1.tickets, query, n) }
+}
+
+/// Ce qui a changé entre deux listes de tickets : nouveaux tickets (assignés) et changements de statut.
+/// Rien à la première liste (on ne connaît pas encore l'état d'avant).
+pub fn ticket_events(old: &[Ticket], new: &[Ticket]) -> Vec<TicketEvent> {
+    if old.is_empty() { return Vec::new(); }
+    let mut out = Vec::new();
+    for t in new {
+        match old.iter().find(|o| o.key == t.key) {
+            None => out.push(TicketEvent::Assigned { key: t.key.clone(), summary: t.summary.clone() }),
+            Some(o) => if let (Some(a), Some(b)) = (&o.status, &t.status) && a != b {
+                out.push(TicketEvent::Status { key: t.key.clone(), summary: t.summary.clone(), status: b.clone() });
+            },
+        }
+    }
+    out.truncate(5);
+    out
 }
 
 /// Clé Jira : PROJET-123 (lettres majuscules, chiffres ou _ puis un tiret et des chiffres).
@@ -184,6 +232,17 @@ pub fn suggest(list: &[Ticket], query: &str, n: usize) -> Vec<Ticket> {
 #[cfg(test)]
 mod key_tests {
     use super::*;
+    #[test]
+    fn changements_de_tickets() {
+        let t = |k: &str, st: Option<&str>| Ticket { key: k.into(), summary: format!("titre {k}"), status: st.map(String::from), rem: None, over: None };
+        let old = vec![t("ABC-1", Some("En cours")), t("ABC-2", None)];
+        assert!(ticket_events(&[], &old).is_empty());
+        let new = vec![t("ABC-1", Some("In Review")), t("ABC-2", Some("Done")), t("ABC-3", Some("À faire"))];
+        assert_eq!(ticket_events(&old, &new), vec![
+            TicketEvent::Status { key: "ABC-1".into(), summary: "titre ABC-1".into(), status: "In Review".into() },
+            TicketEvent::Assigned { key: "ABC-3".into(), summary: "titre ABC-3".into() },
+        ]);
+    }
     #[test]
     fn cles_dans_un_titre() {
         let p = vec!["APP".to_string()];

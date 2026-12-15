@@ -72,6 +72,7 @@ impl App {
         self.coder_tick();
         self.pam_tick();
         self.stretch_tick();
+        self.integr_tick();
         // « commande terminée » (machine distante via SSH)
         while let Some(n) = self.notices.pop() {
             self.badge(Icon::Terminal, n.text(), if n.ok() { pal().ok } else { pal().warn }, 6.0);

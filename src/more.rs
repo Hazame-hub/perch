@@ -58,6 +58,11 @@ pub(crate) struct More {
     pub coffee_click: Option<Instant>,
     pub confetti: Option<Instant>,
     pub stretch_at: i64,
+    /// « Ne pas déranger » posé par le Pomodoro (et celui de Windows), pour le lever à la pause.
+    pub pomo_dnd: bool,
+    pub win_dnd: bool,
+    /// Dernière page Confluence non liée vue au premier plan (titre, quand).
+    pub conf_page: Option<(String, i64)>,
     born: Instant,
     /// Dernier VS Code / code-server vu au premier plan, avec la clé tirée de sa branche, et quand.
     pub ide: Option<(Ide, Option<String>, i64)>,
@@ -115,6 +120,9 @@ impl More {
             coffee_click: None,
             confetti: None,
             stretch_at: 0,
+            pomo_dnd: false,
+            win_dnd: false,
+            conf_page: None,
             born: Instant::now(),
             timer_drag: None,
             ide: None,
@@ -156,7 +164,14 @@ impl App {
                 // VS Code / code-server : la branche donne le ticket (feature/ABC-123-…), sinon une clé dans le titre
                 let editor = if self.cfg.ide { ide::parse(&t) } else { None };
                 let from_branch = editor.as_ref().and_then(|i| i.branch.as_deref()).and_then(|b| ide::branch_key(b, &projects));
-                let key = from_branch.clone().or_else(|| plan::find_keys(&t, &projects).into_iter().next());
+                let mut key = from_branch.clone().or_else(|| plan::find_keys(&t, &projects).into_iter().next());
+                // page Confluence liée à un ticket : son temps compte pour lui ; sinon on proposera de la lier
+                if key.is_none() && let Some(page) = App::confluence_page(&t) {
+                    match self.cfg.confluence_links.get(&page.to_lowercase()) {
+                        Some(k) => key = Some(k.clone()),
+                        None => self.m.conf_page = Some((page, now)),
+                    }
+                }
                 if let Some(k) = key {
                     match self.m.seen.iter_mut().find(|s| s.0 == k) { Some(s) => { s.1 += dt.min(5_000); s.2 = now; } None => self.m.seen.push((k, dt.min(5_000), now)) }
                 }
@@ -541,6 +556,10 @@ impl App {
     pub(crate) fn settings_view(&mut self, ui: &mut egui::Ui) {
         self.header(ui, "Réglages", "enregistrés tout de suite dans config.json");
         ui.add_space(8.0);
+        egui::ScrollArea::vertical().id_salt("reglages-defile").max_height(410.0).auto_shrink([false, false]).show(ui, |ui| self.settings_body(ui));
+    }
+
+    fn settings_body(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         ui.label(rt("Couleurs").font(bold(12.5)).color(SUB));
         ui.horizontal(|ui| {
@@ -559,7 +578,7 @@ impl App {
         });
         ui.add_space(8.0);
         ui.label(rt("Options").font(bold(12.5)).color(SUB));
-        let toggles: [(&str, fn(&mut Config) -> &mut bool); 13] = [
+        let toggles: [(&str, fn(&mut Config) -> &mut bool); 17] = [
             ("Carillon avec le réveil", |c| &mut c.alarm_sound),
             ("Musique en pause pendant les appels", |c| &mut c.pause_music_in_calls),
             ("Proposer le ticket vu dans la fenêtre active", |c| &mut c.detect_ticket),
@@ -573,6 +592,10 @@ impl App {
             ("Lire VS Code / code-server (dossier, branche)", |c| &mut c.ide),
             ("Proposer de commencer quand je code", |c| &mut c.ide_nudge),
             ("Interface en anglais", |c| &mut c.english),
+            ("Réunion : saisir l'appel sur son ticket", |c| &mut c.call_autolog),
+            ("Alertes Jira (statut, assigné)", |c| &mut c.jira_alerts),
+            ("Pomodoro : ne pas déranger", |c| &mut c.pomo_dnd),
+            ("… et celui de Windows", |c| &mut c.windows_dnd),
         ];
         egui::Grid::new("reglages").num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
             for (i, (label, f)) in toggles.iter().enumerate() {
@@ -604,6 +627,8 @@ impl App {
         });
         ui.add_space(6.0);
         if self.coder_settings(ui) { changed = true; }
+        ui.add_space(6.0);
+        if self.ics_settings(ui) { changed = true; }
         if changed {
             ui::lang::set_lang(if self.cfg.english { "en" } else { "fr" });
             if let Err(e) = self.cfg.save(&data_dir().join("config.json")) { self.toast(format!("Réglages non enregistrés : {e}"), pal().warn, 4.0); }
