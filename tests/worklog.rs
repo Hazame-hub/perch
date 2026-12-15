@@ -89,7 +89,8 @@ fn serveur_refuse_les_pages_web() {
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("Origin", "chrome-extension://abcdefghijklmnop")], "").0, 403); // sans X-WLP
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1"), ("Origin", "https://evil.example")], "").0, 403);
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1"), ("Origin", "chrome-extension://autreextension")], "").0, 403);
-    assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1")], "").0, 403);
+    // sans Origin (extension avec permission d'hôte) : admis, une page web envoie toujours Origin
+    assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1")], "").0, 200);
     assert_eq!(http(p, "OPTIONS", "/wlp/v1/ack", &[("Origin", "https://evil.example")], "").0, 403);
     assert_eq!(http(p, "GET", "/wlp/v1/entries", EXT, "").0, 200);
     assert_eq!(q.pending().len(), 1);
@@ -123,4 +124,44 @@ fn config_bornee() {
     std::fs::write(&p, r#"{"interval_min":1,"port":80,"day_start_h":30,"day_end_h":18}"#).unwrap();
     let c = Config::load_or_create(&p);
     assert_eq!((c.interval_min, c.port, c.day_start_h, c.day_end_h), (5, 47821, 17, 18));
+}
+
+#[test]
+fn notes_et_presse_papiers() {
+    use perch::worklog::notes::{ClipFilter, ClipStore, Notes, MAX_CLIPS};
+    let d = tmp("notes");
+    let n = Notes::open(d.join("notes.json"));
+    n.add(1, "  appeler le support  ").unwrap();
+    n.add(2, "").unwrap();
+    n.add(3, "relire ABC-123").unwrap();
+    let again = Notes::open(d.join("notes.json"));
+    let l = again.list();
+    assert_eq!(l.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), ["relire ABC-123", "appeler le support"]);
+    again.remove(l[1].id).unwrap();
+    assert_eq!(Notes::open(d.join("notes.json")).list().len(), 1);
+
+    let cd = d.join("clips");
+    let mut c = ClipStore::open(Some(cd.clone()));
+    assert!(c.push_text(1, "a\r\n"));
+    assert!(!c.push_text(2, "a"));
+    assert!(!c.push_text(2, "   "));
+    assert!(c.push_text(3, "b"));
+    assert!(c.push_text(4, "a"));
+    assert_eq!(c.view("", ClipFilter::All).iter().filter_map(|x| x.text().map(String::from)).collect::<Vec<_>>(), ["a", "b"]);
+    assert!(c.push_image(5, b"png", 4, 3, 42));
+    assert!(!c.push_image(6, b"png", 4, 3, 42));
+    let img = c.view("", ClipFilter::Images)[0].clone();
+    assert!(cd.join("img-3.png").exists());
+    let b = c.view("B", ClipFilter::Text)[0].id;
+    c.set_pinned(b, true);
+    for i in 0..80 { c.push_text(10 + i, &format!("t{i}")); }
+    assert_eq!(c.items.len(), MAX_CLIPS + 1); // 50 + l'épinglé
+    assert!(!cd.join("img-3.png").exists(), "image évincée et supprimée");
+    let again = ClipStore::open(Some(cd.clone()));
+    assert_eq!(again.view("", ClipFilter::All)[0].text(), Some("b")); // épinglé en tête
+    assert_eq!(again.view("", ClipFilter::Pinned).len(), 1);
+    let mut again = again;
+    again.clear();
+    assert_eq!(again.items.len(), 1);
+    let _ = img;
 }

@@ -9,6 +9,9 @@ use std::time::Duration;
 
 pub struct Server { pub addr: SocketAddr }
 
+/// Dernier appel accepté de l'extension (ms epoch, 0 = jamais) : montré dans l'encoche.
+pub static LAST_OK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 #[derive(Clone)]
 pub struct Opts { pub extension_id: String, pub name: String }
 
@@ -58,21 +61,46 @@ fn send(mut s: &TcpStream, code: u16, body: serde_json::Value) -> std::io::Resul
 }
 
 /// Origine admise : l'extension (id exact si configuré, sinon toute extension Chrome/Edge).
+/// Sans en-tête Origin (certaines versions de Chrome l'omettent pour une extension qui a la permission
+/// d'hôte), on accepte : une page web envoie toujours Origin, et l'en-tête X-WLP lui impose un pré-vol refusé.
 pub fn origin_ok(origin: Option<&str>, extension_id: &str) -> bool {
+    let ext = |o: &str| o.strip_prefix("chrome-extension://").or_else(|| o.strip_prefix("extension://")).map(|id| id.trim_end_matches('/').to_string());
     match origin {
-        Some(o) if extension_id.is_empty() => o.starts_with("chrome-extension://"),
-        Some(o) => o == format!("chrome-extension://{extension_id}"),
-        None => false,
+        None => true,
+        Some(o) => match ext(o) {
+            Some(id) => extension_id.is_empty() || id == extension_id,
+            None => false,
+        },
     }
+}
+
+/// Hôte local seulement (défense contre le « DNS rebinding »), avec ou sans port.
+fn host_ok(h: Option<&str>) -> bool {
+    let Some(h) = h else { return false };
+    let name = h.rsplit_once(':').map(|(n, p)| if p.chars().all(|c| c.is_ascii_digit()) { n } else { h }).unwrap_or(h);
+    matches!(name.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "[::1]")
+}
+
+fn log_refus(why: &str, r: &Req) {
+    let line = format!("{} refus {} {} {} host={:?} origin={:?} x-wlp={:?}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), why, r.method, r.path,
+        r.header("host"), r.header("origin"), r.header("x-wlp"));
+    eprint!("{line}");
+    let path = super::config::data_dir().join("perch.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = f.write_all(line.as_bytes()); }
 }
 
 fn handle(s: TcpStream, q: &Queue, p: &Plans, o: &Opts) -> std::io::Result<()> {
     let r = read_req(&s)?;
     // Défense contre le « DNS rebinding » : seul l'hôte local est accepté.
-    let host_ok = r.header("host").map(|h| h.starts_with("127.0.0.1:") || h.starts_with("localhost:")).unwrap_or(false);
-    if !host_ok || r.header("x-wlp") != Some("1") || !origin_ok(r.header("origin"), &o.extension_id) {
-        return send(&s, 403, json!({ "error": "refusé" }));
+    let why = if !host_ok(r.header("host")) { Some("hôte") }
+        else if r.header("x-wlp").map(str::trim) != Some("1") { Some("en-tête X-WLP") }
+        else if !origin_ok(r.header("origin"), &o.extension_id) { Some("origine") }
+        else { None };
+    if let Some(why) = why {
+        log_refus(why, &r);
+        return send(&s, 403, json!({ "error": format!("refusé ({why})") }));
     }
+    LAST_OK.store(chrono::Local::now().timestamp_millis(), std::sync::atomic::Ordering::Relaxed);
     match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/wlp/v1/ping") => send(&s, 200, json!({ "app": "notch", "version": super::PROTOCOL_VERSION, "name": o.name })),
         ("GET", "/wlp/v1/entries") => send(&s, 200, json!({ "entries": q.pending() })),
