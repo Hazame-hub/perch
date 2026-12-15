@@ -40,13 +40,18 @@ impl Queue {
         let before = g.entries.len();
         g.entries.retain(|e| !ids.contains(&e.id));
         let removed = before - g.entries.len();
-        if removed > 0 {
-            let tmp = g.path.with_extension("tmp");
-            let body: String = g.entries.iter().map(|e| serde_json::to_string(e).unwrap() + "\n").collect();
-            std::fs::write(&tmp, body)?;
-            std::fs::rename(&tmp, &g.path)?;
-        }
+        if removed > 0 { save(&g)?; }
         Ok(removed)
+    }
+    /// Revue de fin de journée : change le texte et/ou la fin d'une réponse pas encore relevée.
+    /// false si elle a déjà été relevée par le planner (ou n'existe pas).
+    pub fn edit(&self, id: &str, text: Option<&str>, end: Option<i64>) -> std::io::Result<bool> {
+        let mut g = self.inner.lock().unwrap();
+        let Some(e) = g.entries.iter_mut().find(|e| e.id == id) else { return Ok(false) };
+        if let Some(t) = text.map(str::trim).filter(|t| !t.is_empty()) { e.text = t.to_string(); }
+        if let Some(x) = end.filter(|x| *x > e.start) { e.end = x; }
+        save(&g)?;
+        Ok(true)
     }
     /// Réponses récentes distinctes, la plus récente d'abord (pour l'autocomplétion).
     pub fn recent_texts(&self, history: &[String], n: usize) -> Vec<String> {
@@ -58,4 +63,11 @@ impl Queue {
         }
         out
     }
+}
+
+fn save(g: &Inner) -> std::io::Result<()> {
+    let tmp = g.path.with_extension("tmp");
+    let body: String = g.entries.iter().map(|e| serde_json::to_string(e).unwrap() + "\n").collect();
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, &g.path)
 }

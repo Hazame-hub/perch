@@ -69,6 +69,7 @@ impl App {
             }
         }
         self.update_tick();
+        self.coder_tick();
         // « commande terminée » (machine distante via SSH)
         while let Some(n) = self.notices.pop() {
             self.badge(Icon::Terminal, n.text(), if n.ok() { pal().ok } else { pal().warn }, 6.0);
@@ -126,4 +127,81 @@ impl App {
         }
     }
     pub(crate) fn open_guide(&mut self) { self.guide_step = 0; self.view = View::Guide; self.hold_peek = None; }
+}
+
+// ---------- revue de fin de journée ----------
+
+impl App {
+    /// Saisies du jour, dans l'ordre : (début, fin, texte, id dans la file si pas encore relevée).
+    fn review_rows(&self) -> Vec<(i64, i64, String, Option<String>)> {
+        let n = now_ms();
+        let d = Local.timestamp_millis_opt(n).single().map(|d| d.date_naive()).unwrap_or_default();
+        let a = Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest().map(|x| x.timestamp_millis()).unwrap_or(n);
+        let pending = self.queue.pending();
+        let mut v: Vec<_> = self.m.journal.items.iter().filter(|e| e.end > a).map(|e| {
+            let id = pending.iter().find(|p| p.start == e.start && p.end == e.end).map(|p| p.id.clone());
+            (e.start, e.end, e.text.clone(), id)
+        }).collect();
+        v.sort_by_key(|r| r.0);
+        v
+    }
+    pub(crate) fn review_h(&self) -> f32 { (120.0 + 34.0 * self.review_rows().len().max(1) as f32).min(470.0) }
+
+    pub(crate) fn review_view(&mut self, ui: &mut egui::Ui) {
+        let rows = self.review_rows();
+        let total: i64 = rows.iter().map(|r| (r.1 - r.0) / 60_000).sum();
+        self.header(ui, "Revue de la journée", &format!("{} · modifiable tant que le planner n'a pas relevé", dur(total * 60)));
+        ui.add_space(4.0);
+        if rows.is_empty() { ui.label(RichText::new("Rien de saisi aujourd'hui.").font(reg(13.0)).color(FAINT)); }
+        enum Act { Text(usize, String), Merge(usize), Delete(usize) }
+        let mut act = None;
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for (i, (a, b, text, id)) in rows.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_sized([82.0, 22.0], egui::Label::new(RichText::new(format!("{}–{}", hm(*a), hm(*b))).font(reg(12.0)).color(SUB)));
+                    ui.add_sized([50.0, 22.0], egui::Label::new(RichText::new(format!("{} min", (b - a) / 60_000)).font(bold(12.0)).color(SUB)));
+                    if id.is_some() {
+                        let buf = self.review_edit.entry((*a, *b)).or_insert_with(|| text.clone());
+                        let r = ui.add(egui::TextEdit::singleline(buf).font(reg(13.0)).desired_width(300.0));
+                        if r.lost_focus() && buf.trim() != text.trim() && !buf.trim().is_empty() { act = Some(Act::Text(i, buf.clone())); }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if icons::button(ui, Icon::Close, 12.0, "Supprimer").clicked() { act = Some(Act::Delete(i)); }
+                            let next_ok = rows.get(i + 1).is_some_and(|n| n.3.is_some() && n.0 - b < 10 * 60_000);
+                            if next_ok && icons::button(ui, Icon::List, 13.0, "Fusionner avec la suivante (garde ce texte)").clicked() { act = Some(Act::Merge(i)); }
+                        });
+                    } else {
+                        ui.label(RichText::new(short(text, 44)).font(reg(13.0)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new("relevé").font(reg(11.5)).color(FAINT)).on_hover_text("Déjà dans le planner : à modifier là-bas"); });
+                    }
+                });
+            }
+        });
+        let save = |app: &mut App, start: i64, end: i64, text: Option<&str>, new_end: Option<i64>, remove: bool| app.m.journal.edit(start, end, text, new_end, remove);
+        match act {
+            Some(Act::Text(i, t)) => {
+                let (a, b, _, id) = rows[i].clone();
+                if self.queue.edit(id.as_deref().unwrap_or(""), Some(&t), None).unwrap_or(false) { save(self, a, b, Some(&t), None, false); self.toast("Modifié", pal().ok, 1.2); }
+                self.review_edit.clear();
+            }
+            Some(Act::Merge(i)) => {
+                let (a, _, _, id) = rows[i].clone();
+                let (na, nb, _, nid) = rows[i + 1].clone();
+                let first_b = rows[i].1;
+                if self.queue.edit(id.as_deref().unwrap_or(""), None, Some(nb)).unwrap_or(false) {
+                    let _ = self.queue.ack(&[nid.unwrap_or_default()]);
+                    save(self, na, nb, None, None, true);
+                    save(self, a, first_b, None, Some(nb), false);
+                    self.toast("Fusionné", pal().ok, 1.2);
+                }
+                self.review_edit.clear();
+            }
+            Some(Act::Delete(i)) => {
+                let (a, b, _, id) = rows[i].clone();
+                if self.queue.ack(&[id.unwrap_or_default()]).unwrap_or(0) > 0 { save(self, a, b, None, None, true); self.toast("Supprimé", SUB, 1.2); }
+                self.review_edit.clear();
+            }
+            None => {}
+        }
+        self.last_pending = self.queue.pending().len();
+    }
 }

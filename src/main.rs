@@ -12,6 +12,7 @@ mod more;
 mod design;
 mod boost;
 mod upd;
+mod coderui;
 
 use chrono::{Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -91,7 +92,7 @@ fn fonts(ctx: &egui::Context) {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum View { Guide, Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder, Timer, PomoEnd }
+enum View { Guide, Review, Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder, Timer, PomoEnd }
 
 /// Message dans l'encoche repliée. Avec une icône, c'est une « action » façon île dynamique : l'encoche se
 /// rétracte en pastille, un badge rond surgit avec un rebond, puis le texte glisse à côté.
@@ -117,8 +118,11 @@ struct App {
     hotkey: Hotkey,
     keys: boost::Keys,
     upd: upd::Updater,
+    coder: coderui::Coder,
+    coder_msg: Arc<std::sync::Mutex<Option<(bool, String)>>>,
     notices: perch::worklog::notify::Notices,
     guide_step: usize,
+    review_edit: std::collections::HashMap<(i64, i64), String>,
     /// Appels, plein écran, jauges, étagère, lanceur, miroir… (voir extras.rs)
     x: extras::Extras,
     /// Réglages, Pomodoro, rappels, bilan, VPN… (voir more.rs)
@@ -205,6 +209,7 @@ impl App {
         let hotkey = Hotkey::start(&cfg.hotkey, move || repaint.request_repaint());
         let keys = boost::Keys::start(&cfg, &cc.egui_ctx);
         let upd = upd::Updater::start(cfg.update_check, &cc.egui_ctx);
+        let coder = coderui::Coder::start(&cfg, &cc.egui_ctx);
         let notices = perch::worklog::notify::Notices::default();
         if cfg.notify {
             let c = cc.egui_ctx.clone();
@@ -217,7 +222,7 @@ impl App {
         let m = more::More::new(&cfg, &data_dir(), clips.store.lock().unwrap().items.iter().map(|c| c.id).max().unwrap_or(0));
         let notes = Notes::open(data_dir().join("notes.json"));
         let last_pending = queue.pending().len();
-        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: first_view, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, keys, upd, notices, guide_step: 0, x, m,
+        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: first_view, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, keys, upd, coder, coder_msg: Default::default(), notices, guide_step: 0, review_edit: Default::default(), x, m,
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
                hover_since: None, ask_waiting: None, working: work_state_load(), ask_soft: false, hold_peek: None, entered: false, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
                battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None, notes, note_text: String::new(), clips, clip_q: String::new(), clip_filter: ClipFilter::All, clip_sel: 0, thumbs: Default::default() }
@@ -446,7 +451,7 @@ impl App {
             View::Shelf => vec2(560.0, self.shelf_h()),
             View::Launcher => vec2(620.0, self.launcher_h()),
             View::Mirror => vec2(520.0, 420.0),
-            View::Settings => vec2(640.0, 390.0),
+            View::Settings => vec2(660.0, 430.0),
             View::Remind => vec2(540.0, self.remind_h()),
             View::Summary => vec2(520.0, self.summary_h()),
             View::NewTask => vec2(560.0, self.new_task_h()),
@@ -454,6 +459,7 @@ impl App {
             View::Timer => vec2(560.0, self.measured(View::Timer, 240.0)),
             View::PomoEnd => vec2(500.0, 104.0),
             View::Guide => vec2(560.0, 160.0),
+            View::Review => vec2(640.0, self.review_h()),
             View::Collapsed if self.hud().is_some() => vec2(300.0, 36.0),
             View::Collapsed => match &self.toast {
                 Some(t) if t.icon.is_some() => {
@@ -732,6 +738,7 @@ impl eframe::App for App {
                 View::NewTask => self.new_task_view(&mut child),
                 View::Reminder => self.reminder_view(&mut child),
                 View::Guide => self.guide_view(&mut child),
+                View::Review => self.review_view(&mut child),
             }
             if measure { self.m.measured = Some((self.view, child.min_rect().bottom() - top)); }
         }

@@ -395,6 +395,7 @@ impl App {
                 for (l, m) in &by { t += &format!("- {} : {}\n", l, dur(*m * 60)); }
                 if self.clips.copy(Paste::Text(t), false) { self.toast("Bilan copié", pal().ok, 1.5); }
             }
+            if pill(ui, "Revoir les saisies", false, true).on_hover_text("Renommer, fusionner ou supprimer avant que le planner ne relève").clicked() { self.review_edit.clear(); self.view = View::Review; }
             if pill(ui, "Fermer", true, true).clicked() { self.view = View::Collapsed; }
         });
     }
@@ -463,6 +464,8 @@ impl App {
                 self.cfg.vpn_check = self.m.vpn_edit.trim().to_string(); self.m.reach_at = None; *self.m.reach.lock().unwrap() = None; changed = true;
             }
         });
+        ui.add_space(6.0);
+        if self.coder_settings(ui) { changed = true; }
         if changed {
             if let Err(e) = self.cfg.save(&data_dir().join("config.json")) { self.toast(format!("Réglages non enregistrés : {e}"), pal().warn, 4.0); }
         }

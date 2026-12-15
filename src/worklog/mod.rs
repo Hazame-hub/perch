@@ -9,6 +9,7 @@
 //!   POST /wlp/v1/progress ← {"items":[{"id","name","received","total","state"}]} → {"items":n}   (téléchargements)
 //! Chaque requête doit porter « X-WLP: 1 » et une Origin chrome-extension://… (ou l'id exact si configuré).
 pub mod call;
+pub mod coder;
 pub mod config;
 pub mod focus;
 pub mod ide;
