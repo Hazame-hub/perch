@@ -3,41 +3,68 @@ use eframe::egui::{self, pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke
 
 fn ease(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
-/// Bonhomme qui s'étire, cycle de 3,2 s : bras qui montent au-dessus de la tête, penché à gauche puis à droite,
-/// puis bras qui redescendent. `t` en secondes.
+/// Trait épais à bouts ronds (style pictogramme Apple).
+fn limb(p: &Painter, a: Pos2, b: Pos2, w: f32, col: Color32) {
+    p.line_segment([a, b], Stroke::new(w, col));
+    p.circle_filled(a, w / 2.0, col);
+    p.circle_filled(b, w / 2.0, col);
+}
+
+/// Bonhomme qui s'étire, façon pictogramme Apple (« figure » des SF Symbols / anneau Debout) : tête ronde détachée,
+/// buste plein, membres épais à bouts ronds. Cycle de 3,2 s : bras qui montent, penché à gauche puis à droite,
+/// bras qui redescendent. `t` en secondes.
 pub fn stretch(p: &Painter, r: Rect, t: f32, col: Color32) {
     let s = r.width().min(r.height());
     let u = (t % 3.2) / 3.2;
-    // bras : 0 = le long du corps, 1 = tendus au-dessus de la tête
     let up = if u < 0.25 { ease(u / 0.25) } else if u < 0.8 { 1.0 } else { 1.0 - ease((u - 0.8) / 0.2) };
-    // inclinaison du buste : gauche puis droite pendant que les bras sont en haut
-    let lean = if (0.25..0.8).contains(&u) { ((u - 0.25) / 0.55 * std::f32::consts::TAU).sin() * 0.32 } else { 0.0 };
-    let k = Stroke::new((0.065f32 * s).max(1.5), col);
+    let lean = if (0.25..0.8).contains(&u) { ((u - 0.25) / 0.55 * std::f32::consts::TAU).sin() * 0.26 } else { 0.0 };
     let c = r.center();
-    let hip = c + vec2(0.0, 0.16 * s);
-    // jambes
-    p.line_segment([hip, hip + vec2(-0.13 * s, 0.30 * s)], k);
-    p.line_segment([hip, hip + vec2(0.13 * s, 0.30 * s)], k);
-    // buste incliné autour de la hanche
+    let hip = c + vec2(0.0, 0.10 * s);
+    let (wl, wb) = (0.105 * s, 0.17 * s);
+    // jambes : deux capsules un peu écartées
+    for side in [-1.0f32, 1.0] {
+        limb(p, hip + vec2(side * 0.045 * s, 0.0), hip + vec2(side * 0.085 * s, 0.33 * s), wl, col);
+    }
+    // buste : une capsule large, inclinée autour de la hanche
     let dir = vec2(lean.sin(), -lean.cos());
-    let neck = hip + dir * (0.32 * s);
-    p.line_segment([hip, neck], k);
-    let head = neck + dir * (0.12 * s);
-    p.circle_filled(head, 0.095 * s, col);
-    // bras : de l'épaule, angle interpolé entre « en bas » et « au-dessus de la tête » (+ un petit balancement)
-    let sh = hip + dir * (0.27 * s);
+    let chest = hip + dir * (0.22 * s);
+    limb(p, hip, chest, wb, col);
+    // tête détachée du buste
+    p.circle_filled(chest + dir * (0.205 * s), 0.095 * s, col);
+    // bras : de l'épaule, coude légèrement plié, du « le long du corps » au V au-dessus de la tête
+    let sh = chest + dir * (0.02 * s);
     let base = lean.to_degrees();
     for side in [-1.0f32, 1.0] {
-        let down = 160.0 * side; // presque le long du corps
-        let over = 32.0 * side;  // bras en V au-dessus de la tête, sans cacher le visage
+        let sh_side = sh + vec2(dir.y, -dir.x) * (-side * 0.07 * s);
+        let down = 168.0 * side;
+        let over = 28.0 * side;
         let a = (down + (over - down) * up + base).to_radians();
-        let elbow = sh + vec2(a.sin(), -a.cos()) * (0.15 * s);
-        let a2 = (down + (over * 0.8 - down) * up + base).to_radians();
+        let elbow = sh_side + vec2(a.sin(), -a.cos()) * (0.15 * s);
+        let a2 = (down + (over * 0.7 - down) * up + base).to_radians();
         let hand = elbow + vec2(a2.sin(), -a2.cos()) * (0.14 * s);
-        p.line_segment([sh, elbow], k);
-        p.line_segment([elbow, hand], k);
+        limb(p, sh_side, elbow, wl, col);
+        limb(p, elbow, hand, wl, col);
     }
 }
+
+/// Violet des modes de concentration d'Apple, pour « Ne pas déranger ».
+pub const FOCUS: Color32 = Color32::from_rgb(110, 100, 240);
+
+/// Anneau de progression façon Apple : piste sombre + arc épais à bouts ronds, départ en haut.
+pub fn ring(p: &Painter, c: Pos2, r: f32, frac: f32, col: Color32) {
+    let w = (r * 0.36).max(2.5);
+    p.circle_stroke(c, r, Stroke::new(w, col.gamma_multiply(0.22)));
+    let f = frac.clamp(0.0, 1.0);
+    if f <= 0.001 { return; }
+    let n = (60.0 * f).ceil().max(2.0) as usize;
+    let pts: Vec<Pos2> = (0..=n).map(|i| { let a = std::f32::consts::TAU * f * i as f32 / n as f32; c + vec2(a.sin(), -a.cos()) * r }).collect();
+    p.add(Shape::line(pts.clone(), Stroke::new(w, col)));
+    p.circle_filled(pts[0], w / 2.0, col);
+    p.circle_filled(*pts.last().unwrap(), w / 2.0, col);
+}
+
+/// Cyan de l'anneau « Debout » d'Apple, pour le rappel d'étirement.
+pub const STAND: Color32 = Color32::from_rgb(64, 214, 255);
 
 /// Tasse de café et sa vapeur. `swirl` (0–1) : tourbillon après un clic, qui retombe tout seul.
 pub fn coffee(p: &Painter, r: Rect, t: f32, swirl: f32, col: Color32) {

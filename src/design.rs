@@ -32,25 +32,6 @@ pub(crate) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -
         .show(ui, |ui| { ui.set_width(ui.available_width()); add(ui) }).inner
 }
 
-/// Barre à crans (minuteur) : des bâtonnets arrondis par groupes de 4, allumés pour le temps qui reste.
-/// `preview` : à l'arrêt, tout est allumé en plus doux.
-pub(crate) fn seg_bar(p: &egui::Painter, r: Rect, left: f32, col: Color32, n: usize, preview: bool) {
-    p.rect_filled(r, r.height() * 0.32, Color32::from_rgb(24, 24, 27));
-    p.rect_stroke(r, r.height() * 0.32, Stroke::new(1.5, col.gamma_multiply(0.55)), egui::StrokeKind::Inside);
-    let inner = r.shrink2(vec2(r.height() * 0.32, r.height() * 0.2));
-    let groups = n.div_ceil(4) as f32;
-    let gap_g = 7.0;
-    let gap = 3.0;
-    let w = ((inner.width() - gap_g * (groups - 1.0) - gap * (n as f32 - groups)) / n as f32).max(2.0);
-    let lit = (left.clamp(0.0, 1.0) * n as f32).ceil() as usize;
-    let mut x = inner.left();
-    for i in 0..n {
-        let on = i < lit;
-        let c = if on { if preview { col.gamma_multiply(0.55) } else { col } } else { col.gamma_multiply(0.12) };
-        p.rect_filled(Rect::from_min_size(pos2(x, inner.top()), vec2(w, inner.height())), w * 0.45, c);
-        x += w + if i % 4 == 3 { gap_g } else { gap };
-    }
-}
 
 /// Bouton rond cerclé de couleur (arrêter, pause, lecture).
 /// Couleur pêche du minuteur (la teinte « attention » de la palette, adoucie).
@@ -208,6 +189,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = 8.0;
         self.call_row(ui);
         self.update_row(ui);
+        self.live_meeting(ui);
         card(ui, |ui| {
             // une seule commande : Commencer (choix de la tâche) / Arrêter ; le minuteur n'apparaît ici que s'il tourne
             if self.focus.run.is_some() || self.m.pomo.is_some() { self.focus_block(ui); ui.add_space(4.0); }
@@ -244,7 +226,7 @@ impl App {
             let rn = self.m.reminders.items.len();
             if tool_chip(ui, Icon::Alarm, &if rn > 0 { format!("Rappels · {rn}") } else { "Rappel".into() }).clicked() { self.m.remind_mode = 0; self.view = View::Remind; self.want_focus = true; }
             let dnd = self.dnd_on();
-            if tool_chip(ui, Icon::Mute, &if dnd { format!("Silence · {}", hm(self.m.dnd_until)) } else { "Silence".into() }).hover_tr("Ne pas déranger").clicked() { self.m.remind_mode = 1; self.view = View::Remind; }
+            if tool_chip(ui, Icon::Moon, &if dnd { format!("Silence · {}", hm(self.m.dnd_until)) } else { "Silence".into() }).hover_tr("Ne pas déranger").clicked() { self.m.remind_mode = 1; self.view = View::Remind; }
             if tool_chip(ui, Icon::Chart, "Bilan").clicked() { self.view = View::Summary; }
             if tool_chip(ui, Icon::Mirror, "Miroir").clicked() { self.view = View::Mirror; }
             if tool_chip(ui, Icon::Gear, "").clicked() { self.view = View::Settings; self.m.vpn_edit = self.cfg.vpn_check.clone(); }
@@ -457,7 +439,7 @@ impl App {
         let Some((end, born)) = self.m.pomo_end else { self.view = View::Collapsed; return };
         let age = born.elapsed().as_secs_f32();
         let work = matches!(end, PomoEnd::Work { .. });
-        let col = if work { pal().ok } else { pal().pink };
+        let col = if work { ui::anim::STAND } else { pal().pink };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::hover());
             // la tomate rebondit toutes les 3 s, avec une onde
@@ -466,7 +448,7 @@ impl App {
             if beat < 1.6 { let w = beat / 1.6; ui.painter().circle_stroke(r.center(), 18.0 + 12.0 * w, Stroke::new(2.0, col.gamma_multiply(0.7 * (1.0 - w)))); }
             ui.painter().circle_filled(r.center(), 18.0, col.gamma_multiply(0.2));
             // fin du travail : le bonhomme s'étire ; fin de la pause : la tomate rebondit
-            if work { ui::anim::stretch(ui.painter(), Rect::from_center_size(r.center(), vec2(32.0, 32.0)), age, col); }
+            if work { ui::anim::stretch(ui.painter(), Rect::from_center_size(r.center(), vec2(30.0, 30.0)), age, ui::anim::STAND); }
             else { icons::paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, hop), vec2(24.0, 24.0)), Icon::Tomato, col); }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -597,5 +579,130 @@ pub(crate) fn meeting_ring(p: &egui::Painter, c: egui::Pos2, rad: f32, frac: f32
         let n = (40.0 * f).ceil() as usize + 1;
         let pts: Vec<egui::Pos2> = (0..n).map(|i| { let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * f * i as f32 / (n - 1) as f32; c + vec2(a.cos(), a.sin()) * rad }).collect();
         p.add(egui::Shape::line(pts, Stroke::new(2.5, pal().accent)));
+    }
+}
+
+/// Petite étiquette en capitales grises (« MINUTEUR », « RÉUNION »), comme les activités en direct d'iOS.
+fn caps(ui: &mut egui::Ui, t: &str) { ui.label(rt(tr(t).to_uppercase()).font(bold(10.5)).color(FAINT)); }
+
+/// Pastille jaune façon porte d'embarquement (« C29 »).
+fn yellow_pill(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, click: bool) -> egui::Response {
+    let y = Color32::from_rgb(255, 214, 10);
+    let g = ui.painter().layout_no_wrap(tr(text), bold(13.0), Color32::BLACK);
+    let iw = if icon.is_some() { 16.0 } else { 0.0 };
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + iw + 20.0, 24.0), if click { egui::Sense::click() } else { egui::Sense::hover() });
+    let p = ui.painter();
+    p.rect_filled(r, 12.0, if resp.hovered() { y.gamma_multiply(0.85) } else { y });
+    let mut x = r.left() + 10.0;
+    if let Some(i) = icon { icons::paint(p, Rect::from_center_size(egui::pos2(x + 6.0, r.center().y), vec2(12.0, 12.0)), i, Color32::BLACK); x += iw; }
+    p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, Color32::BLACK);
+    resp
+}
+
+impl App {
+    /// Minuteur en cours, façon activité en direct (Flighty) : grande clé et grand temps, statut vert ou rouge, pastille jaune.
+    pub(crate) fn live_timer(&mut self, ui: &mut egui::Ui) {
+        let Some(r) = self.focus.run.clone() else { return };
+        let n = now_ms();
+        let el = self.focus.elapsed_ms(n);
+        let paused = self.focus.is_paused();
+        let (key, rest) = match r.text.split_once(' ') { Some((k, t)) if perch::worklog::plan::is_key(k) => (k.to_string(), t.to_string()), _ => (r.text.clone(), String::new()) };
+        let goal = r.goal_min.map(|g| g as i64 * 60_000);
+        let peach = peach();
+        let green = pal().ok;
+        let red = pal().over;
+        ui.horizontal(|ui| {
+            caps(ui, "Minuteur");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                caps(ui, if goal.is_some() { "Objectif" } else { "Chrono libre" });
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let l = ui.add(egui::Label::new(rt(short(&key, 18)).font(bold(22.0))).sense(egui::Sense::click())).hover_tr("Changer de tâche");
+                if l.clicked() { self.ask_task(more::After::Nothing); }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(rt(format!("{} {}", tr("depuis"), hm(r.start))).font(reg(12.5)).color(SUB));
+                    ui.label(rt("·").font(reg(12.5)).color(FAINT));
+                    ui.label(rt(if paused { tr("en pause") } else { tr("en cours") }).font(bold(12.5)).color(if paused { pal().warn } else { green }));
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let (time, col) = match goal {
+                        Some(g) if el > g => (format!("+{}", mmss((el - g) as f64 / 1000.0)), red),
+                        Some(g) => (mmss((g - el) as f64 / 1000.0), peach),
+                        None => (mmss(el as f64 / 1000.0), peach),
+                    };
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                        ui.label(rt(time).font(bold(22.0)).color(if paused { SUB } else { col }));
+                        if let Some(g) = goal {
+                            let end = r.start + g + (n - r.start - el);
+                            let late = el > g;
+                            ui.label(rt(if late { format!("{} {}", tr("prévu"), hm(end)) } else { format!("{} {}", tr("fin"), hm(end)) }).font(reg(12.0)).color(if late { red } else { SUB }));
+                        }
+                    });
+                });
+            });
+        });
+        if !rest.is_empty() { ui.label(rt(short(&rest, 54)).font(reg(12.5)).color(SUB)); }
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let (txt, col) = match self.ticket_left() {
+                Some((t, true)) => (t, red),
+                Some((t, false)) => (t, green),
+                None => (format!("{} {}", tr("Aujourd'hui"), dur(self.today_summary().1 * 60)), green),
+            };
+            ui.label(rt(txt).font(bold(13.5)).color(col));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if yellow_pill(ui, Some(Icon::Check), "Terminer", true).hover_tr("Arrêter le minuteur et enregistrer ce temps").clicked() { self.stop_run(); }
+            });
+        });
+    }
+
+    /// Réunion qui approche (moins de 45 min) ou en cours, façon carte d'embarquement.
+    pub(crate) fn live_meeting(&mut self, ui: &mut egui::Ui) {
+        let n = now_ms();
+        let Some(m) = self.plans.next_meeting(n).filter(|m| m.start - n < 45 * 60_000 && m.end > n) else { return };
+        let started = m.start <= n;
+        let (green, red) = (pal().ok, pal().over);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                caps(ui, "Réunion");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { caps(ui, if m.join.is_some() { "Teams" } else { "Agenda" }); });
+            });
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(rt(hm(m.start)).font(bold(22.0)));
+                    ui.label(rt(short(&m.title, 34)).font(reg(12.5)).color(SUB));
+                });
+                // trait pointillé et petit point qui avance, comme l'avion entre deux aéroports
+                let (r, _) = ui.allocate_exact_size(vec2((ui.available_width() - 110.0).max(40.0), 30.0), egui::Sense::hover());
+                let f = if started { ((n - m.start) as f32 / (m.end - m.start).max(1) as f32).clamp(0.0, 1.0) } else { 0.0 };
+                let y = r.center().y;
+                let mut x = r.left() + 6.0;
+                while x < r.right() - 6.0 { ui.painter().circle_filled(egui::pos2(x, y), 1.3, FAINT); x += 7.0; }
+                let px = r.left() + 6.0 + (r.width() - 12.0) * f;
+                ui.painter().circle_filled(egui::pos2(px, y), 4.0, if started { red } else { INK });
+                ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(rt(hm(m.end)).font(bold(22.0)).color(if started { red } else { INK }));
+                    ui.label(rt(if started { format!("{} {} min", tr("reste"), (m.end - n) / 60_000 + 1) } else { tr("fin") }).font(reg(12.0)).color(if started { red } else { SUB }));
+                });
+            });
+            ui.horizontal(|ui| {
+                let until = (m.start - n + 59_999) / 60_000;
+                ui.label(rt(if started { tr("En cours") } else { format!("{} {until} min", tr("Commence dans")) }).font(bold(13.5)).color(if started { red } else { green }));
+                if let Some(link) = m.join.clone() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if yellow_pill(ui, Some(Icon::Headset), "Rejoindre", true).clicked() { sys::open_url(&link); }
+                    });
+                }
+            });
+        });
     }
 }

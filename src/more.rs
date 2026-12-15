@@ -266,7 +266,7 @@ impl App {
         if self.m.stretch_at == 0 { self.m.stretch_at = now; return; }
         if now - self.m.stretch_at >= 90 * 60_000 {
             self.m.stretch_at = now;
-            self.badge(Icon::Stretch, "1 h 30 sans pause · lève-toi et étire-toi", pal().pink, 9.0);
+            self.badge(Icon::Stretch, "1 h 30 sans pause · lève-toi et étire-toi", ui::anim::STAND, 9.0);
         }
     }
 
@@ -350,15 +350,16 @@ impl App {
         let Some(p) = self.m.pomo.as_ref().filter(|p| matches!(p.phase, pomodoro::Phase::Break { .. })) else { return false };
         let n = now_ms();
         ui.horizontal_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
-            icons::paint(ui.painter(), r, Icon::Tomato, pal().ok);
-            ui.label(rt(format!("Pause · {} fait{}", p.done, if p.done > 1 { "s" } else { "" })).font(reg(13.0)));
+            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+            ui::anim::coffee(ui.painter(), r, self.m.anim_t(), 0.0, pal().ok);
+            ui.label(rt(format!("Pause · {} fait{}", p.done, if p.done > 1 { "s" } else { "" })).font(reg(13.0)).color(SUB));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(rt(mmss(p.left_ms(n) as f64 / 1000.0)).font(bold(13.0)).color(pal().ok));
-                progress(ui, 1.0 - p.frac(n), pal().ok, 44.0);
+                ui.label(rt(mmss(p.left_ms(n) as f64 / 1000.0)).font(bold(17.0)).color(pal().ok));
+                let (b, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+                ui::anim::ring(ui.painter(), b.center(), 7.0, 1.0 - p.frac(n), pal().ok);
             });
         });
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        ui.ctx().request_repaint_after(Duration::from_millis(40));
         true
     }
 
@@ -453,9 +454,9 @@ impl App {
         ui.horizontal(|ui| {
             if on {
                 if design::tint_pill(ui, "Arrêter", Some(Icon::Stop), pal().over, true).clicked() { self.m.dnd_until = 0; self.island(Icon::Bell, "Notifications rétablies", pal().ok); }
-            } else if design::tint_pill(ui, "Activer", Some(Icon::Mute), peach, true).clicked() {
+            } else if design::tint_pill(ui, "Activer", Some(Icon::Moon), ui::anim::FOCUS, true).clicked() {
                 self.m.dnd_until = now + self.m.dnd_min as i64 * 60_000;
-                self.island(Icon::Mute, format!("Ne pas déranger jusqu'à {}", hm(self.m.dnd_until)), peach);
+                self.island(Icon::Moon, format!("Ne pas déranger jusqu'à {}", hm(self.m.dnd_until)), ui::anim::FOCUS);
                 self.view = View::Collapsed;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

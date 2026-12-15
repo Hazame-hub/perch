@@ -326,7 +326,7 @@ impl App {
         if self.focus.run.is_some() { self.sched.since = now; }
         if self.focus.goal_reached(now) {
             let g = self.focus.run.as_ref().and_then(|r| r.goal_min).unwrap_or(0);
-            self.badge(Icon::Stretch, format!("{g} min de concentration · lève-toi et étire-toi"), pal().pink, 9.0);
+            self.badge(Icon::Stretch, format!("{g} min de concentration · lève-toi et étire-toi"), ui::anim::STAND, 9.0);
         }
         if let Some(m) = self.plans.next_meeting(now) {
             let until = m.start - now;
@@ -477,7 +477,7 @@ impl App {
                     let w = ctx.fonts_mut(|f| f.layout_no_wrap(t.text.clone(), reg(13.5), INK).size().x);
                     vec2((w + 70.0).clamp(220.0, 620.0), 38.0)
                 }
-                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.in_call() || !self.x.progress.active().is_empty() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
+                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.in_call() || !self.x.progress.active().is_empty() || self.dnd_on() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
                 None => vec2(if media { 250.0 } else { 220.0 }, 34.0),
             },
         }
@@ -867,12 +867,14 @@ impl App {
                 (None, None) => (mmss(el as f64 / 1000.0), (el % 3_600_000) as f32 / 3_600_000.0),
             };
             let col = if paused { SUB } else { design::peach() };
+            // façon île dynamique : anneau à gauche, grand temps orange à droite
             ui.horizontal_centered(|ui| {
-                ui.label(rt(short(&r.text, 22)).font(reg(13.0)));
+                let (b, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                ui::anim::ring(ui.painter(), b.center(), 7.5, left, col);
+                ui.add_space(2.0);
+                ui.label(rt(short(&r.text, 22)).font(reg(13.0)).color(SUB));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(rt(if paused { "en pause".to_string() } else { time }).font(bold(13.0)).color(col));
-                    let (b, _) = ui.allocate_exact_size(vec2(66.0, 16.0), egui::Sense::hover());
-                    design::seg_bar(ui.painter(), b, left, col, 8, false);
+                    ui.label(rt(if paused { "en pause".to_string() } else { time }).font(bold(17.0)).color(col));
                 });
             });
             return;
@@ -893,6 +895,19 @@ impl App {
             return;
         }
         if self.download_collapsed(ui) { return; }
+        // ne pas déranger : la lune violette des modes de concentration
+        if self.dnd_on() && self.music().is_none_or(|m| !m.playing) {
+            let until = self.m.dnd_until;
+            ui.horizontal_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                icons::paint(ui.painter(), r.shrink(2.0), Icon::Moon, ui::anim::FOCUS);
+                ui.label(rt("Ne pas déranger").font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(rt(format!("{} {}", tr("jusqu'à"), hm(until))).font(bold(13.5)).color(ui::anim::FOCUS));
+                });
+            });
+            return;
+        }
         let media = self.music().filter(|m| m.playing);
         let art = media.as_ref().and_then(|m| self.art_texture(ui.ctx(), m));
         let mc = self.music_color(pal().pink);
@@ -1010,6 +1025,7 @@ impl App {
     /// Tâche en cours et minuteur.
     fn focus_block(&mut self, ui: &mut egui::Ui) {
         if self.pomo_block(ui) { return; }
+        if self.focus.run.is_some() { self.live_timer(ui); return; }
         let running = self.focus.run.clone();
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());

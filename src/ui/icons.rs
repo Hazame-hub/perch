@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon { Alarm, Play, Pause, Next, Prev, Edit, List, Break, Check, Circle, Stop, Calendar, Target, Note, Clip, Back, Close,
     Volume, Mute, Sun, Mic, MicOff, Cam, File, Terminal, Mirror, Download, Bell, Headset,
-    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset, Stretch }
+    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset, Stretch, Moon }
 
 fn tri(p: &egui::Painter, a: Pos2, b: Pos2, c: Pos2, col: Color32) {
     p.add(Shape::convex_polygon(vec![a, b, c], col, Stroke::NONE));
@@ -170,6 +170,16 @@ pub fn paint(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.line_segment([c - vec2(0.0, 0.36 * s), c + vec2(0.0, 0.36 * s)], k);
         }
         Icon::Stretch => super::anim::stretch(p, r, 1.4, col),
+        Icon::Moon => {
+            // croissant : un arc dont l'épaisseur gonfle au milieu (pas de polygone concave à remplir)
+            let (rad, n) = (0.30 * s, 28);
+            let pts: Vec<(Pos2, f32)> = (0..=n).map(|i| {
+                let f = i as f32 / n as f32;
+                let a = (75.0 + f * 300.0f32).to_radians();
+                (c + vec2(a.sin(), -a.cos()) * rad, (f * std::f32::consts::PI).sin())
+            }).collect();
+            for w in pts.windows(2) { p.line_segment([w[0].0, w[1].0], Stroke::new(0.03 * s + 0.24 * s * w[0].1.max(w[1].1).powf(0.9), col)); }
+        }
         Icon::Reset => {
             // flèche circulaire : arc de 300° qui finit par une pointe
             let (rad, k) = (0.32 * s, Stroke::new(0.10 * s, col));

@@ -122,12 +122,12 @@ impl App {
     /// Résultats des commandes + alerte 15 min avant la fin de la clé (une fois par clé).
     pub(crate) fn pam_tick(&mut self) {
         let msg = self.pam.msg.lock().unwrap().take();
-        if let Some((ok, t)) = msg { self.island(Icon::Terminal, t, if ok { pal().ok } else { pal().warn }); }
+        if let Some((ok, t)) = msg { self.island(Icon::Lock, t, if ok { pal().ok } else { pal().warn }); }
         let Some(s) = self.pam.status() else { return };
         let n = now_ms();
         if s.valid && let Some(e) = s.expires && e > n && e - n <= 15 * 60_000 && self.pam.warned != e {
             self.pam.warned = e;
-            self.badge(Icon::Terminal, format!("Clé CyberArk · expire à {} · survole pour la renouveler", hm(e)), pal().warn, 9.0);
+            self.badge(Icon::Lock, format!("Clé CyberArk · expire à {} · survole pour la renouveler", hm(e)), pal().warn, 9.0);
         }
     }
 

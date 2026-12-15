@@ -151,8 +151,9 @@ impl App {
         }
         if !self.x.progress.active().is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
         if let Some(d) = self.x.demo.take() {
-            if d == "pomo" { self.demo_pomo(); } else if d == "etirement" { self.badge(Icon::Stretch, "1 h 30 sans pause · lève-toi et étire-toi", pal().pink, 60.0); }
+            if d == "pomo" { self.demo_pomo(); } else if d == "etirement" { self.badge(Icon::Stretch, "1 h 30 sans pause · lève-toi et étire-toi", ui::anim::STAND, 60.0); }
             else if d == "objectif" { self.m.confetti = Some(Instant::now()); self.badge(Icon::Check, "Objectif du jour atteint · 7h30", pal().ok, 60.0); }
+            else if d == "silence" { self.m.dnd_until = now_ms() + 3_600_000; }
             else if d == "cafe" { self.sched.paused_until = now_ms() + 3_600_000; }
             else if d == "timer" { self.focus.set_current("ABC-123 Écran de connexion"); self.start_run(Some(25)); } else { self.demo_alert(d == "reunion"); }
         }
