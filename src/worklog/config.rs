@@ -25,6 +25,11 @@ pub struct Config {
     pub hotkey_work: String,
     pub hotkey_task: String,
     pub hotkey_pause: String,
+    /// Chercher une nouvelle version sur GitHub (toutes les 6 h ; rien n'est installé sans clic).
+    pub update_check: bool,
+    /// Alertes « commande terminée » reçues sur 127.0.0.1:notify_port (à transférer par SSH, voir README).
+    pub notify: bool,
+    pub notify_port: u16,
     /// Guide de démarrage déjà vu.
     pub onboarded: bool,
     /// Ouvrir la grande question tout de suite (false : un petit rappel discret dans l'encoche, la question s'ouvre au survol).
@@ -92,7 +97,7 @@ pub struct Place { pub name: String, pub lat: f64, pub lon: f64 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), hotkey_work: "Ctrl+Alt+W".into(), hotkey_task: "Ctrl+Alt+T".into(), hotkey_pause: "Ctrl+Alt+P".into(), onboarded: false, ask_popup: false, ide: true, ide_nudge: true,
+        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), hotkey_work: "Ctrl+Alt+W".into(), hotkey_task: "Ctrl+Alt+T".into(), hotkey_pause: "Ctrl+Alt+P".into(), onboarded: false, update_check: true, notify: true, notify_port: super::notify::DEFAULT_PORT, ask_popup: false, ide: true, ide_nudge: true,
                hide_fullscreen: true, calls: true, hud: true, gestures: true, notifications: true, bluetooth: true, stats: true,
                screen: "primary".into(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
                theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,

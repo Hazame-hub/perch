@@ -68,6 +68,11 @@ impl App {
                 self.island(Icon::Pause, format!("En pause · reprise à {}", hm(self.sched.paused_until)), pal().warn);
             }
         }
+        self.update_tick();
+        // « commande terminée » (machine distante via SSH)
+        while let Some(n) = self.notices.pop() {
+            self.badge(Icon::Terminal, n.text(), if n.ok() { pal().ok } else { pal().warn }, 6.0);
+        }
         let errs: Vec<String> = [&self.keys.work, &self.keys.task, &self.keys.pause].iter().filter_map(|k| k.error.lock().unwrap().take()).collect();
         if !errs.is_empty() { self.toast(errs.join(" · "), pal().warn, 6.0); }
         if focus { self.want_focus = true; ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }

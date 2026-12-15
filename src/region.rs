@@ -92,16 +92,25 @@ pub fn apply(_: isize, _: Rect, _: f32, _: f32, _: f32, last: Vec<(i32, i32)>) -
 /// Une seule Perch à la fois : une deuxième instance s'arrête tout de suite.
 #[cfg(windows)]
 pub fn first_instance() -> bool {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
-    unsafe {
-        match CreateMutexW(None, true, w!("Local\\PerchNotchSingleInstance")) {
-            // le handle reste ouvert jusqu'à la fin du processus
-            Ok(h) => { let first = GetLastError() != ERROR_ALREADY_EXISTS; let _ = h; first }
-            Err(_) => true,
+    // après une mise à jour, l'ancienne version est en train de se fermer : on l'attend (10 s au plus)
+    let tries = if std::env::args().any(|a| a == "--updated") { 40 } else { 1 };
+    for i in 0..tries {
+        if i > 0 { std::thread::sleep(std::time::Duration::from_millis(250)); }
+        unsafe {
+            match CreateMutexW(None, true, w!("Local\\PerchNotchSingleInstance")) {
+                // le handle reste ouvert jusqu'à la fin du processus
+                Ok(h) => {
+                    if GetLastError() != ERROR_ALREADY_EXISTS { return true; }
+                    let _ = CloseHandle(h);
+                }
+                Err(_) => return true,
+            }
         }
     }
+    false
 }
 #[cfg(not(windows))]
 pub fn first_instance() -> bool { true }

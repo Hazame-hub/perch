@@ -110,6 +110,7 @@ impl App {
     pub(crate) fn home(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 8.0;
         self.call_row(ui);
+        self.update_row(ui);
         card(ui, |ui| {
             // une seule commande : Commencer (choix de la tâche) / Arrêter ; le minuteur n'apparaît ici que s'il tourne
             if self.focus.run.is_some() || self.m.pomo.is_some() { self.focus_block(ui); ui.add_space(4.0); }

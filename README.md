@@ -56,6 +56,21 @@ Pour que la branche apparaisse dans le titre, ajouter dans `settings.json` de VS
 "window.title": "${activeEditorShort}${separator}${rootName}${separator}${activeRepositoryBranchName}${separator}${remoteName}${separator}${appName}"
 ```
 
+## Commande terminée (machine distante)
+
+Une longue commande (build, tests…) finie depuis plus de 30 s s'affiche dans l'encoche : « Terminé · cargo build · 1:35 · devbox » ou « Échec (101) · cargo test ».
+
+1. **Windows** : dans `%USERPROFILE%\.ssh\config`, pour l'hôte utilisé par VS Code Remote-SSH (ou `Host coder.*` pour les espaces Coder) :
+   ```
+   RemoteForward 47822 127.0.0.1:47822
+   ```
+   Seul le port 47822 est transféré : il n'accepte que `POST /notify`, la relève du planner (47821) reste locale.
+2. **Machine distante** : copier [`scripts/perch-notify.sh`](scripts/perch-notify.sh) puis ajouter `source ~/perch-notify.sh` à `~/.bashrc` ou `~/.zshrc`.
+
+## Mises à jour
+
+Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (désactivable : `update_check`). L'accueil propose alors « Mettre à jour » : Perch télécharge `perch.exe`, vérifie son SHA-256 avec `perch.exe.sha256`, remplace l'exécutable et redémarre. Rien n'est installé sans clic, ni pendant un minuteur.
+
 ## Nouveautés v0.8 (design)
 
 - **Survol en onglets** : Accueil · Minuteur · Agenda · Fichiers · Presse-papiers · Lanceur. La pastille de l'onglet glisse ;

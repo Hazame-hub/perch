@@ -11,6 +11,7 @@ mod extras;
 mod more;
 mod design;
 mod boost;
+mod upd;
 
 use chrono::{Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -115,6 +116,8 @@ struct App {
     ask_below: f32,
     hotkey: Hotkey,
     keys: boost::Keys,
+    upd: upd::Updater,
+    notices: perch::worklog::notify::Notices,
     guide_step: usize,
     /// Appels, plein écran, jauges, étagère, lanceur, miroir… (voir extras.rs)
     x: extras::Extras,
@@ -201,12 +204,20 @@ impl App {
         let repaint = cc.egui_ctx.clone();
         let hotkey = Hotkey::start(&cfg.hotkey, move || repaint.request_repaint());
         let keys = boost::Keys::start(&cfg, &cc.egui_ctx);
+        let upd = upd::Updater::start(cfg.update_check, &cc.egui_ctx);
+        let notices = perch::worklog::notify::Notices::default();
+        if cfg.notify {
+            let c = cc.egui_ctx.clone();
+            if let Err(e) = perch::worklog::notify::start(cfg.notify_port, notices.clone(), move || c.request_repaint()) {
+                eprintln!("alertes de commandes : port {} indisponible ({e})", cfg.notify_port);
+            }
+        }
         let first_view = if cfg.onboarded { View::Collapsed } else { View::Guide };
         let x = extras::Extras::new(&cfg, &cc.egui_ctx, progress);
         let m = more::More::new(&cfg, &data_dir(), clips.store.lock().unwrap().items.iter().map(|c| c.id).max().unwrap_or(0));
         let notes = Notes::open(data_dir().join("notes.json"));
         let last_pending = queue.pending().len();
-        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: first_view, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, keys, guide_step: 0, x, m,
+        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: first_view, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, keys, upd, notices, guide_step: 0, x, m,
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
                hover_since: None, ask_waiting: None, working: work_state_load(), ask_soft: false, hold_peek: None, entered: false, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
                battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None, notes, note_text: String::new(), clips, clip_q: String::new(), clip_filter: ClipFilter::All, clip_sel: 0, thumbs: Default::default() }

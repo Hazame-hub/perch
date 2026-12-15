@@ -6,6 +6,12 @@ pub fn get(url: &str) -> Result<String, String> {
     #[cfg(not(windows))] { let _ = url; Err("réseau indisponible hors Windows".into()) }
 }
 
+/// GET bloquant, réponse brute (mises à jour). Hors Windows : erreur.
+pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+    #[cfg(windows)] { win::get_bytes(url) }
+    #[cfg(not(windows))] { let _ = url; Err("réseau indisponible hors Windows".into()) }
+}
+
 #[cfg(windows)]
 mod win {
     use windows::core::HSTRING;
@@ -24,5 +30,22 @@ mod win {
             Ok(client.GetStringAsync(&uri)?.join()?.to_string_lossy())
         };
         run().map_err(|e| format!("requête échouée : {} ({:#010x})", e.message(), e.code().0))
+    }
+
+    pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
+        use windows::Storage::Streams::DataReader;
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let run = || -> windows::core::Result<Vec<u8>> {
+            let client = HttpClient::new()?;
+            let _ = client.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from("Perch"));
+            let uri = Uri::CreateUri(&HSTRING::from(url))?;
+            let buf = client.GetBufferAsync(&uri)?.join()?;
+            let n = buf.Length()? as usize;
+            let reader = DataReader::FromBuffer(&buf)?;
+            let mut out = vec![0u8; n];
+            reader.ReadBytes(&mut out)?;
+            Ok(out)
+        };
+        run().map_err(|e| format!("téléchargement échoué : {} ({:#010x})", e.message(), e.code().0))
     }
 }

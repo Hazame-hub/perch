@@ -13,6 +13,7 @@ pub mod config;
 pub mod focus;
 pub mod ide;
 pub mod journal;
+pub mod notify;
 pub mod launcher;
 pub mod notes;
 pub mod palette;
@@ -24,6 +25,7 @@ pub mod reminder;
 pub mod schedule;
 pub mod shelf;
 pub mod server;
+pub mod update;
 pub mod web;
 
 pub const PROTOCOL_VERSION: u32 = 1;
