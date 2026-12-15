@@ -10,6 +10,7 @@ mod ui;
 mod extras;
 mod more;
 mod design;
+mod boost;
 
 use chrono::{Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -89,7 +90,7 @@ fn fonts(ctx: &egui::Context) {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum View { Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder, Timer, PomoEnd }
+enum View { Guide, Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder, Timer, PomoEnd }
 
 /// Message dans l'encoche repliée. Avec une icône, c'est une « action » façon île dynamique : l'encoche se
 /// rétracte en pastille, un badge rond surgit avec un rebond, puis le texte glisse à côté.
@@ -113,6 +114,8 @@ struct App {
     /// Hauteur de ce qui est sous le champ de la question (liste, ticket choisi ou choix rapides) : la forme suit.
     ask_below: f32,
     hotkey: Hotkey,
+    keys: boost::Keys,
+    guide_step: usize,
     /// Appels, plein écran, jauges, étagère, lanceur, miroir… (voir extras.rs)
     x: extras::Extras,
     /// Réglages, Pomodoro, rappels, bilan, VPN… (voir more.rs)
@@ -197,11 +200,13 @@ impl App {
         let clips = ClipWatch::start(cfg.clipboard, data_dir().join("clips"), move || repaint.request_repaint());
         let repaint = cc.egui_ctx.clone();
         let hotkey = Hotkey::start(&cfg.hotkey, move || repaint.request_repaint());
+        let keys = boost::Keys::start(&cfg, &cc.egui_ctx);
+        let first_view = if cfg.onboarded { View::Collapsed } else { View::Guide };
         let x = extras::Extras::new(&cfg, &cc.egui_ctx, progress);
         let m = more::More::new(&cfg, &data_dir(), clips.store.lock().unwrap().items.iter().map(|c| c.id).max().unwrap_or(0));
         let notes = Notes::open(data_dir().join("notes.json"));
         let last_pending = queue.pending().len();
-        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: View::Collapsed, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, x, m,
+        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: first_view, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, keys, guide_step: 0, x, m,
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
                hover_since: None, ask_waiting: None, working: work_state_load(), ask_soft: false, hold_peek: None, entered: false, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
                battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None, notes, note_text: String::new(), clips, clip_q: String::new(), clip_filter: ClipFilter::All, clip_sel: 0, thumbs: Default::default() }
@@ -257,7 +262,7 @@ impl App {
     fn open_ask(&mut self, end: i64) {
         self.ask_end = end; self.sched.asking = true; self.view = View::Ask; self.want_focus = true; self.ask_waiting = None; self.ask_soft = false;
         // la tâche en cours est proposée d'office : Entrée suffit si rien n'a changé (la liste attend une frappe)
-        self.text = self.focus.current.clone().unwrap_or_default();
+        self.text = self.focus.current.clone().or_else(|| self.best_guess(self.sched.since, end)).unwrap_or_default();
         self.sugg_sel = 0; self.list_open = false; self.list_hidden = !self.text.is_empty();
     }
     fn start_run(&mut self, goal: Option<u32>) {
@@ -437,6 +442,7 @@ impl App {
             View::Reminder => vec2(470.0, 104.0),
             View::Timer => vec2(560.0, self.measured(View::Timer, 240.0)),
             View::PomoEnd => vec2(500.0, 104.0),
+            View::Guide => vec2(560.0, 160.0),
             View::Collapsed if self.hud().is_some() => vec2(300.0, 36.0),
             View::Collapsed => match &self.toast {
                 Some(t) if t.icon.is_some() => {
@@ -588,6 +594,7 @@ impl eframe::App for App {
             self.want_focus = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        self.keys_tick(&ctx);
         self.extras_tick(&ctx);
         self.more_tick(&ctx);
         self.drops(&ctx);
@@ -713,10 +720,12 @@ impl eframe::App for App {
                 View::Summary => self.summary_view(&mut child),
                 View::NewTask => self.new_task_view(&mut child),
                 View::Reminder => self.reminder_view(&mut child),
+                View::Guide => self.guide_view(&mut child),
             }
             if measure { self.m.measured = Some((self.view, child.min_rect().bottom() - top)); }
         }
         self.inline_toast(&ctx, shape);
+        self.day_line(&root.painter().with_clip_rect(shape), shape);
 
         let playing = self.music().is_some_and(|m| m.playing) || self.focus.run.is_some();
         if moving || settle < 1.0 { ctx.request_repaint(); }
@@ -897,8 +906,13 @@ impl App {
                 if l.clicked() { self.ask_task(more::After::Nothing); }
                 let mut sub = if self.focus.run.is_some() { "Question suspendue pendant le minuteur".to_string() }
                     else if paused { format!("En pause jusqu'à {}", hm(self.sched.paused_until)) } else { format!("Depuis {} · question à {}", hm(self.sched.since), hm(self.next_at())) };
+                let left = self.ticket_left();
                 if !compact && n > 0 { sub += &format!(" · {n} tâche{} prévue{}", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }); }
-                ui.label(RichText::new(sub).font(reg(12.5)).color(SUB));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(RichText::new(sub).font(reg(12.5)).color(SUB));
+                    if let Some((t, over)) = left { ui.label(RichText::new(format!(" · {t}")).font(reg(12.5)).color(if over { pal().warn } else { SUB })); }
+                });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;

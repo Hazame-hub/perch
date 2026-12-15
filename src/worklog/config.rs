@@ -21,6 +21,12 @@ pub struct Config {
     pub clipboard: bool,
     /// Raccourci global qui ouvre la question tout de suite (« Ctrl+Alt+Space », « Win+Shift+J »…). Vide = aucun.
     pub hotkey: String,
+    /// Raccourcis : commencer/arrêter le mode travail, changer de tâche, pause (vide = aucun).
+    pub hotkey_work: String,
+    pub hotkey_task: String,
+    pub hotkey_pause: String,
+    /// Guide de démarrage déjà vu.
+    pub onboarded: bool,
     /// Ouvrir la grande question tout de suite (false : un petit rappel discret dans l'encoche, la question s'ouvre au survol).
     pub ask_popup: bool,
     /// Lire le titre de VS Code / code-server / Remote-SSH (dossier, branche → ticket). Rien d'autre n'est lu.
@@ -86,7 +92,7 @@ pub struct Place { pub name: String, pub lat: f64, pub lon: f64 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), ask_popup: false, ide: true, ide_nudge: true,
+        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), hotkey_work: "Ctrl+Alt+W".into(), hotkey_task: "Ctrl+Alt+T".into(), hotkey_pause: "Ctrl+Alt+P".into(), onboarded: false, ask_popup: false, ide: true, ide_nudge: true,
                hide_fullscreen: true, calls: true, hud: true, gestures: true, notifications: true, bluetooth: true, stats: true,
                screen: "primary".into(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
                theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,

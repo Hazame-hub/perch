@@ -452,6 +452,7 @@ impl App {
             }
             ui.add_space(12.0);
             if pill(ui, "Ne pas déranger de Windows…", false, true).clicked() { winx::open_quiet_settings(); }
+            if pill(ui, "Guide de démarrage", false, true).clicked() { self.open_guide(); }
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
