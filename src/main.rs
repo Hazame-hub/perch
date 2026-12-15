@@ -581,13 +581,16 @@ impl eframe::App for App {
             Some(((x, y), outer)) => Some(pos2(x / ppp - outer.min.x, y / ppp - outer.min.y)),
             None => ctx.input(|i| i.pointer.hover_pos()),
         };
-        let inside = cursor.is_some_and(|p| hit.contains(p));
+        let inside = !self.x.hidden && cursor.is_some_and(|p| hit.contains(p));
         // dans la forme finale de la vue (pas celle, encore en mouvement, de l'animation)
         let in_final = cursor.is_some_and(|p| Rect::from_min_size(pos2((WIN.x - t.x) / 2.0, 0.0), t).expand2(vec2(EAR, 4.0)).contains(p));
         // Windows : la fenêtre est découpée à la forme de l'encoche (région), donc hors de la forme
         // il n'y a rien : ni fond blanc, ni clic intercepté. Ailleurs : transparence + clics traversants.
         if cfg!(windows) {
-            if let Some(h) = &self.hwnd { self.region = region::apply(*h, shape, EAR, notch_radius(shape), ppp, std::mem::take(&mut self.region)); }
+            if let Some(h) = &self.hwnd {
+                self.region = if self.x.hidden { region::hide(*h, std::mem::take(&mut self.region)) }
+                    else { region::apply(*h, shape, EAR, notch_radius(shape), ppp, std::mem::take(&mut self.region)) };
+            }
         } else {
             let pass = global.is_some() && !inside && !matches!(self.view, View::Ask);
             if self.passthrough != Some(pass) { self.passthrough = Some(pass); ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(pass)); }

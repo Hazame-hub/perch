@@ -70,6 +70,22 @@ pub fn apply(hwnd: isize, r: Rect, ear: f32, rad: f32, ppp: f32, last: Vec<(i32,
     }
     pts
 }
+/// Cache l'encoche sans déplacer la fenêtre : région vide (rien d'affiché, aucun clic intercepté).
+#[cfg(windows)]
+pub fn hide(hwnd: isize, last: Vec<(i32, i32)>) -> Vec<(i32, i32)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
+    let empty = vec![(i32::MIN, i32::MIN)];
+    if last == empty { return last; }
+    unsafe {
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        if rgn.is_invalid() || SetWindowRgn(HWND(hwnd as *mut _), Some(rgn), true) == 0 { return last; }
+    }
+    empty
+}
+#[cfg(not(windows))]
+pub fn hide(_: isize, last: Vec<(i32, i32)>) -> Vec<(i32, i32)> { last }
+
 #[cfg(not(windows))]
 pub fn apply(_: isize, _: Rect, _: f32, _: f32, _: f32, last: Vec<(i32, i32)>) -> Vec<(i32, i32)> { last }
 

@@ -54,7 +54,7 @@ mod win {
     use windows::Win32::System::Variant::{VariantClear, VariantToUInt32, VARIANT};
     use windows::Win32::System::Wmi::{IEnumWbemClassObject, IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE};
     use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
-    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, MONITORINFOF_PRIMARY};
+    use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, MONITORINFOF_PRIMARY};
 
     // Constantes RPC (fonctionnalité Win32_System_Rpc absente).
     const RPC_C_AUTHN_WINNT: u32 = 10;
@@ -88,6 +88,8 @@ mod win {
             let mut pid = 0u32;
             GetWindowThreadProcessId(h, Some(&mut pid));
             if pid == GetCurrentProcessId() || is_shell(h) { return false; }
+            // une fenêtre simplement agrandie (barre des tâches masquée auto) n'est pas du plein écran
+            if IsZoomed(h).as_bool() { return false; }
             let mut r = RECT::default();
             if GetWindowRect(h, &mut r).is_err() { return false; }
             let Some((m, _)) = monitor_rect(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)) else { return false };

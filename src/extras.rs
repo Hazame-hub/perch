@@ -28,6 +28,8 @@ pub(crate) struct Extras {
     /// Une appli est en plein écran : l'encoche est cachée et la question attend.
     pub hidden: bool,
     fs_at: Instant,
+    /// Depuis quand le plein écran est vu sans interruption (on ne se cache qu'après 1,5 s).
+    fs_since: Option<Instant>,
     camera: Option<Camera>,
     mirror: Option<egui::TextureHandle>,
     weather: Arc<Mutex<Option<web::Weather>>>,
@@ -68,6 +70,7 @@ impl Extras {
             pending_call: None,
             hidden: false,
             fs_at: Instant::now(),
+            fs_since: None,
             camera: None,
             mirror: None,
             weather: Default::default(),
@@ -105,10 +108,17 @@ impl App {
         // plein écran (vidéo, diaporama, jeu) : on se cache, sauf si une question ou une réunion est à l'écran
         if self.cfg.hide_fullscreen && self.x.fs_at.elapsed() >= Duration::from_millis(400) {
             self.x.fs_at = Instant::now();
-            let fs = display::fullscreen() && !matches!(self.view, View::Ask | View::Meeting);
+            let seen = display::fullscreen() && !matches!(self.view, View::Ask | View::Meeting);
+            // un plein écran bref (dialogue, notification, fenêtre qui s'agrandit) ne cache rien
+            self.x.fs_since = if seen { Some(self.x.fs_since.unwrap_or_else(Instant::now)) } else { None };
+            let fs = seen && self.x.fs_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(1500));
             if fs != self.x.hidden {
                 self.x.hidden = fs;
-                if fs { self.view = View::Collapsed; ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(-30000.0, -30000.0))); }
+                if fs { self.view = View::Collapsed; }
+                // Windows : la fenêtre reste en place, sa région devient vide (voir main.rs) ; la boucle d'affichage
+                // continue donc de tourner et l'encoche revient dès la fin du plein écran.
+                // Ailleurs : on la sort de l'écran.
+                if !cfg!(windows) && fs { ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(-30000.0, -30000.0))); }
                 self.placed = None;
                 self.x.screen = None;
             }
