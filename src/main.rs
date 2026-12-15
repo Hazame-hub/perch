@@ -252,6 +252,7 @@ impl App {
     }
     /// Événement de fond (réunion, objectif atteint) : même pastille animée, montrée dès que l'encoche est repliée.
     fn badge(&mut self, icon: Icon, text: impl Into<String>, color: Color32, secs: f32) {
+        if icon != Icon::Alarm && self.dnd_on() { return; }
         let now = Instant::now();
         let text = tr(text);
         // une autre alerte est encore à l'écran : celle-ci attend son tour (sauf si c'est la même)
@@ -354,7 +355,7 @@ impl App {
             Action::Wait => {}
             Action::Reset { from } => self.sched.since = from,
             // plein écran : la question attendra (elle revient au tick suivant, une fois l'écran libéré)
-            Action::Ask { .. } if self.busy() => {}
+            Action::Ask { .. } if self.busy() || self.dnd_on() => {}
             Action::Ask { .. } => {
                 let end = self.sched.period_end(&c);
                 if self.cfg.ask_popup { self.open_ask(end); }

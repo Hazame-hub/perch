@@ -7,7 +7,9 @@ pub enum Phase { Work, Break { long: bool } }
 pub struct Durations { pub work_min: u32, pub short_min: u32, pub long_min: u32, pub long_every: u32 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Pomodoro { pub phase: Phase, pub started: i64, pub until: i64, pub done: u32, pub d: Durations, pub paused: Option<i64> }
+pub struct Pomodoro { pub phase: Phase, pub started: i64, pub until: i64, pub done: u32, pub d: Durations, pub paused: Option<i64>,
+    /// Pauses vraiment prises (jusqu'au bout) et leur durée totale (ms).
+    pub breaks: u32, pub break_ms: i64 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
@@ -20,7 +22,7 @@ pub enum Event {
 impl Pomodoro {
     pub fn start(now: i64, d: Durations) -> Pomodoro {
         let d = Durations { work_min: d.work_min.clamp(5, 120), short_min: d.short_min.clamp(1, 30), long_min: d.long_min.clamp(1, 60), long_every: d.long_every.clamp(2, 10) };
-        Pomodoro { phase: Phase::Work, started: now, until: now + d.work_min as i64 * 60_000, done: 0, d, paused: None }
+        Pomodoro { phase: Phase::Work, started: now, until: now + d.work_min as i64 * 60_000, done: 0, d, paused: None, breaks: 0, break_ms: 0 }
     }
     /// Fait avancer la phase si son temps est écoulé.
     pub fn tick(&mut self, now: i64) -> Option<Event> {
@@ -36,6 +38,8 @@ impl Pomodoro {
                 Some(Event::WorkDone { n: self.done, long, break_min: m })
             }
             Phase::Break { .. } => {
+                self.breaks += 1;
+                self.break_ms += (now - self.started).max(0);
                 self.phase = Phase::Work;
                 self.started = now;
                 self.until = now + self.d.work_min as i64 * 60_000;
@@ -62,6 +66,8 @@ impl Pomodoro {
     }
     /// Fin de session : passer la pause, nouveau cycle de travail tout de suite.
     pub fn skip_break(&mut self, now: i64) {
+        // pause interrompue en cours de route : le temps déjà pris compte
+        if matches!(self.phase, Phase::Break { .. }) && now - self.started >= 60_000 && self.paused.is_none() { self.breaks += 1; self.break_ms += now - self.started; }
         self.phase = Phase::Work; self.started = now; self.until = now + self.d.work_min as i64 * 60_000; self.paused = None;
     }
     /// Fin de pause : « +N min » de pause.
@@ -91,6 +97,13 @@ mod tests {
         assert_eq!(p.phase, Phase::Work);
         assert_eq!(p.tick(55 * 60_000), Some(Event::WorkDone { n: 2, long: true, break_min: 15 }));
         assert_eq!(p.until, 70 * 60_000);
+        assert_eq!((p.breaks, p.break_ms), (1, 5 * 60_000));
+        // pause longue coupée au bout de 4 min : comptée ; pause passée tout de suite : pas comptée
+        p.skip_break(59 * 60_000);
+        assert_eq!((p.breaks, p.break_ms), (2, 9 * 60_000));
+        p.tick(84 * 60_000);
+        p.skip_break(84 * 60_000 + 10_000);
+        assert_eq!(p.breaks, 2);
     }
     #[test]
     fn pause_et_cinq_minutes() {

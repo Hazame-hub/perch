@@ -63,29 +63,73 @@ pub(crate) fn peach() -> Color32 {
 /// Règle des minutes : un trait par minute, un chiffre toutes les 5, le repère ▲ au centre ; les bords s'effacent.
 /// `value` (minutes, fractionnaire) est sous le repère.
 pub(crate) fn ruler(p: &egui::Painter, r: Rect, value: f32, max: f32, col: Color32) {
-    const PX: f32 = 13.0;
+    ruler_ex(p, r, value, &Scale { step: 1.0, label_every: 5, min: 0.0, max }, col, &|m| m.to_string());
+}
+
+/// Graduation d'une règle : minutes par trait, un chiffre tous les N traits, bornes.
+pub(crate) struct Scale { pub step: f32, pub label_every: i32, pub min: f32, pub max: f32 }
+pub(crate) const RULER_PX: f32 = 13.0;
+
+/// « 30 », « 1h », « 1h30 » pour les règles en heures.
+pub(crate) fn hm_label(m: i32) -> String { if m < 60 { m.to_string() } else if m % 60 == 0 { format!("{}h", m / 60) } else { format!("{}h{:02}", m / 60, m % 60) } }
+
+pub(crate) fn ruler_ex(p: &egui::Painter, r: Rect, value: f32, sc: &Scale, col: Color32, label: &dyn Fn(i32) -> String) {
     let cx = r.center().x;
     let (label_y, top, bot) = (r.top() + 9.0, r.top() + 22.0, r.bottom() - 16.0);
     let half = r.width() / 2.0;
-    let first = (value - half / PX).floor().max(0.0) as i32;
-    let last = (value + half / PX).ceil().min(max) as i32;
-    for m in first..=last {
-        let x = cx + (m as f32 - value) * PX;
+    let span = half / RULER_PX * sc.step;
+    let first = ((value - span).max(0.0) / sc.step).floor() as i32;
+    let last = ((value + span).min(sc.max) / sc.step).ceil() as i32;
+    for k in first..=last {
+        let m = k as f32 * sc.step;
+        let x = cx + (m - value) / sc.step * RULER_PX;
         let d = ((x - cx).abs() / half).min(1.0);
         let fade = (1.0 - d.powf(2.2)).clamp(0.0, 1.0);
         if fade <= 0.02 { continue; }
-        // à gauche du repère (le temps qui reste) en plein, à droite en retrait
-        let k = if (m as f32) <= value + 0.01 { 1.0 } else { 0.45 };
-        let c = col.gamma_multiply(fade * k);
-        let tick = Rect::from_min_max(egui::pos2(x - 1.8, top), egui::pos2(x + 1.8, bot));
-        p.rect_filled(tick, 1.8, c);
-        if m % 5 == 0 {
-            p.text(egui::pos2(x, label_y), egui::Align2::CENTER_CENTER, m.to_string(), bold(14.0), col.gamma_multiply(fade * if (m as f32 - value).abs() < 2.5 { 1.0 } else { 0.75 }));
+        // à gauche du repère en plein, à droite en retrait ; sous le minimum, à peine visible
+        let k_in = if m < sc.min - 0.01 { 0.15 } else if m <= value + 0.01 { 1.0 } else { 0.45 };
+        let c = col.gamma_multiply(fade * k_in);
+        p.rect_filled(Rect::from_min_max(egui::pos2(x - 1.8, top), egui::pos2(x + 1.8, bot)), 1.8, c);
+        if k % sc.label_every == 0 {
+            p.text(egui::pos2(x, label_y), egui::Align2::CENTER_CENTER, label(m.round() as i32), bold(14.0),
+                col.gamma_multiply(fade * if (m - value).abs() < sc.step * 2.5 { 1.0 } else { 0.75 }));
         }
     }
-    // repère
     let y = r.bottom() - 11.0;
     p.add(egui::Shape::convex_polygon(vec![egui::pos2(cx, y - 6.0), egui::pos2(cx + 6.0, y + 4.0), egui::pos2(cx - 6.0, y + 4.0)], col, Stroke::NONE));
+}
+
+/// Règle à faire glisser (souris, molette, clic sur un trait) ; renvoie true quand la valeur arrêtée change.
+pub(crate) fn ruler_pick(ui: &mut egui::Ui, salt: &str, value: &mut u32, sc: &Scale, col: Color32, label: &dyn Fn(i32) -> String) -> bool {
+    let id = ui.scope_id().with(("regle", salt));
+    let w = ui.available_width();
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 74.0), egui::Sense::click_and_drag());
+    let drag: Option<f32> = ui.data(|d| d.get_temp(id));
+    let mut v = drag.unwrap_or(*value as f32);
+    let per_px = sc.step / RULER_PX;
+    let mut moving = false;
+    if resp.dragged() { v -= resp.drag_delta().x * per_px; moving = true; }
+    if resp.hovered() {
+        let d = ui.input(|i| i.smooth_scroll_delta);
+        let d = if d.x.abs() > d.y.abs() { -d.x } else { d.y };
+        if d != 0.0 { v += d * per_px; moving = true; }
+        ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+    }
+    v = v.clamp(sc.min, sc.max);
+    let mut changed = false;
+    if resp.clicked() && let Some(pos) = resp.interact_pointer_pos() {
+        v = v + (pos.x - r.center().x) * per_px;
+        moving = false;
+    }
+    if moving { ui.data_mut(|d| d.insert_temp(id, v)); ui.ctx().request_repaint(); }
+    else {
+        ui.data_mut(|d| d.remove::<f32>(id));
+        let snapped = ((v / sc.step).round() * sc.step).clamp(sc.min, sc.max) as u32;
+        if snapped != *value { *value = snapped; changed = true; }
+        v = *value as f32;
+    }
+    ruler_ex(ui.painter(), r, v, sc, col, label);
+    changed
 }
 
 /// Bouton pilule teinté (fond de la couleur à 18 %, texte de la couleur), icône facultative.
@@ -198,7 +242,9 @@ impl App {
             let notes = self.notes.list().len();
             if tool_chip(ui, Icon::Note, &if notes > 0 { format!("Notes · {notes}") } else { "Notes".into() }).clicked() { self.view = View::Notes; self.want_focus = true; }
             let rn = self.m.reminders.items.len();
-            if tool_chip(ui, Icon::Alarm, &if rn > 0 { format!("Rappels · {rn}") } else { "Rappel".into() }).clicked() { self.view = View::Remind; self.want_focus = true; }
+            if tool_chip(ui, Icon::Alarm, &if rn > 0 { format!("Rappels · {rn}") } else { "Rappel".into() }).clicked() { self.m.remind_mode = 0; self.view = View::Remind; self.want_focus = true; }
+            let dnd = self.dnd_on();
+            if tool_chip(ui, Icon::Mute, &if dnd { format!("Silence · {}", hm(self.m.dnd_until)) } else { "Silence".into() }).hover_tr("Ne pas déranger").clicked() { self.m.remind_mode = 1; self.view = View::Remind; }
             if tool_chip(ui, Icon::Chart, "Bilan").clicked() { self.view = View::Summary; }
             if tool_chip(ui, Icon::Mirror, "Miroir").clicked() { self.view = View::Mirror; }
             if tool_chip(ui, Icon::Gear, "").clicked() { self.view = View::Settings; self.m.vpn_edit = self.cfg.vpn_check.clone(); }
@@ -282,6 +328,23 @@ impl App {
                 if l.clicked() { self.ask_task(more::After::Nothing); }
                 ui.label(rt(if paused { format!("En pause · {sub}") } else { sub.clone() }).font(reg(12.5)).color(SUB));
             });
+            if let Some(p) = self.m.pomo.as_ref() {
+                // cycles du Pomodoro (un point par cycle avant la pause longue) et pauses prises
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        let k = p.d.long_every.max(2) as usize;
+                        let lit = if p.done > 0 && p.done as usize % k == 0 && matches!(p.phase, pomodoro::Phase::Break { long: true }) { k } else { p.done as usize % k };
+                        let (r, _) = ui.allocate_exact_size(vec2(k as f32 * 16.0, 12.0), egui::Sense::hover());
+                        for i in 0..k {
+                            let c = egui::pos2(r.left() + 8.0 + i as f32 * 16.0, r.center().y);
+                            if i < lit { ui.painter().circle_filled(c, 5.0, peach); } else { ui.painter().circle_stroke(c, 4.5, Stroke::new(1.5, peach.gamma_multiply(0.45))); }
+                        }
+                        let b = if p.breaks == 0 { tr("aucune pause encore") } else { format!("{} {} · {}", p.breaks, tr(if p.breaks > 1 { "pauses prises" } else { "pause prise" }), dur(p.break_ms / 1000)) };
+                        ui.label(rt(b).font(reg(11.5)).color(SUB));
+                    });
+                });
+            }
             if idle {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;

@@ -46,6 +46,14 @@ pub(crate) struct More {
     /// Durée du minuteur choisie sur la règle (minutes) et position pendant qu'on la fait glisser.
     pub timer_min: u32,
     pub timer_drag: Option<f32>,
+    /// Rappels : 0 = rappel « dans N min », 1 = ne pas déranger.
+    pub remind_mode: u8,
+    pub remind_min: u32,
+    /// Ne pas déranger : jusqu'à quand (ms) et durée choisie sur la règle.
+    pub dnd_until: i64,
+    pub dnd_min: u32,
+    /// Fin de journée : minutes à enregistrer sur la tâche (None = le reste de l'objectif du jour).
+    pub eod_min: Option<u32>,
     /// Dernier VS Code / code-server vu au premier plan, avec la clé tirée de sa branche, et quand.
     pub ide: Option<(Ide, Option<String>, i64)>,
     /// Temps passé dans l'éditeur sans mode travail (pour la proposition « Commencer ? »).
@@ -92,6 +100,11 @@ impl More {
             pomo_end: None,
             timer_mode: 0,
             timer_min: 50,
+            remind_mode: 0,
+            remind_min: 10,
+            dnd_until: 0,
+            dnd_min: 60,
+            eod_min: None,
             timer_drag: None,
             ide: None,
             code_ms: 0,
@@ -334,40 +347,92 @@ impl App {
     // ---------- vues ----------
 
     pub(crate) fn remind_view(&mut self, ui: &mut egui::Ui) {
-        self.header(ui, "Rappels", "« 16h appeler Paul », « dans 10 min thé », « demain 9h revue »");
-        ui.add_space(6.0);
-        let parsed = reminder::parse(&self.m.remind_text, now_ms());
-        let r = ui.add(egui::TextEdit::singleline(&mut self.m.remind_text).hint_text(rt("Quand et quoi ?").color(FAINT))
-            .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
-        if self.want_focus { r.request_focus(); self.want_focus = false; }
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.add_space(4.0);
+        let peach = design::peach();
+        let now = now_ms();
+        let dnd = self.dnd_on();
         ui.horizontal(|ui| {
-            match &parsed {
-                Some(p) => { ui.label(rt(format!("{} {} · {}", when_day(p.at), hm(p.at), short(&p.text, 40))).font(reg(12.5)).color(pal().ok)); }
-                None if !self.m.remind_text.trim().is_empty() => { ui.label(rt("Heure ou délai non reconnu").font(reg(12.5)).color(FAINT)); }
-                None => {}
-            }
+            ui.label(rt(if self.m.remind_mode == 0 { "Rappel" } else { "Ne pas déranger" }).font(bold(17.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if (pill(ui, "Ajouter", true, parsed.is_some()).clicked() || enter) && let Some(p) = parsed.clone() {
-                    self.m.reminders.add(p.clone());
-                    self.m.remind_text.clear();
-                    self.island(Icon::Alarm, format!("Rappel à {} · {}", hm(p.at), short(&p.text, 30)), pal().ok);
+                if icons::button(ui, Icon::Close, 13.0, "Fermer (Échap)").clicked() { self.view = View::Collapsed; }
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (i, label) in [(1u8, if dnd { format!("{} · {}", tr("Ne pas déranger"), hm(self.m.dnd_until)) } else { tr("Ne pas déranger") }), (0, tr("Rappel"))] {
+                    let on = self.m.remind_mode == i;
+                    let b = egui::Button::new(rt(label).font(reg(12.5)).color(if on { peach } else { SUB })).fill(if on { peach.gamma_multiply(0.18) } else { FIELD }).corner_radius(12);
+                    if ui.add(b).clicked() { self.m.remind_mode = i; }
                 }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
+        if self.m.remind_mode == 1 { self.dnd_panel(ui); return; }
+        // un texte avec une heure (« 16h appeler Paul ») l'emporte ; sinon la règle donne le délai
+        let parsed = reminder::parse(&self.m.remind_text, now);
+        let r = ui.add(egui::TextEdit::singleline(&mut self.m.remind_text).hint_text(rt("Quoi ? (ou « 16h appeler Paul »)").color(FAINT))
+            .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
+        if self.want_focus { r.request_focus(); self.want_focus = false; }
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let sc = design::Scale { step: 1.0, label_every: 5, min: 1.0, max: 240.0 };
+        let col = if parsed.is_some() { SUB } else { peach };
+        design::ruler_pick(ui, "rappel", &mut self.m.remind_min, &sc, col, &design::hm_label);
+        let what = self.m.remind_text.trim().to_string();
+        let item = parsed.clone().or_else(|| (!what.is_empty()).then(|| reminder::Reminder { at: now + self.m.remind_min as i64 * 60_000, text: what.clone() }));
+        let at = item.as_ref().map(|i| i.at).unwrap_or(now + self.m.remind_min as i64 * 60_000);
+        ui.horizontal(|ui| {
+            let add = design::tint_pill(ui, "Me le rappeler", Some(Icon::Alarm), peach, item.is_some()).hover_tr("Écris d'abord quoi te rappeler").clicked();
+            if (add || enter) && let Some(p) = item.clone() {
+                self.m.reminders.add(p.clone());
+                self.m.remind_text.clear();
+                self.island(Icon::Alarm, format!("Rappel à {} · {}", hm(p.at), short(&p.text, 30)), pal().ok);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(rt(hm(at)).font(reg(34.0)).color(col));
+                let m = ((at - now) / 60_000).max(1);
+                ui.label(rt(format!("{} {} ·", when_day(at), if m < 60 { format!("dans {m} min") } else { format!("dans {}", dur(m * 60)) }).trim().to_string()).font(reg(12.5)).color(SUB));
+            });
+        });
+        ui.add_space(4.0);
         let mut del = None;
-        for r in self.m.reminders.items.iter().take(6) {
+        for r in self.m.reminders.items.iter().take(5) {
             ui.horizontal(|ui| {
-                ui.label(rt(format!("{} {}", when_day(r.at), hm(r.at))).font(bold(13.0)).color(pal().warn));
+                ui.label(rt(format!("{} {}", when_day(r.at), hm(r.at))).font(bold(13.0)).color(peach));
                 ui.label(rt(short(&r.text, 46)).font(reg(13.5)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if icons::button(ui, Icon::Close, 11.0, "Supprimer").clicked() { del = Some(r.clone()); } });
             });
         }
         if let Some(r) = del { self.m.reminders.remove(r.at, &r.text); }
     }
-    pub(crate) fn remind_h(&self) -> f32 { 150.0 + 28.0 * self.m.reminders.items.len().min(6) as f32 }
+    pub(crate) fn remind_h(&self) -> f32 {
+        if self.m.remind_mode == 1 { 236.0 } else { 236.0 + 26.0 * self.m.reminders.items.len().min(5) as f32 }
+    }
+
+    /// Ne pas déranger en cours ?
+    pub(crate) fn dnd_on(&self) -> bool { now_ms() < self.m.dnd_until }
+
+    fn dnd_panel(&mut self, ui: &mut egui::Ui) {
+        let peach = design::peach();
+        let now = now_ms();
+        let on = self.dnd_on();
+        ui.label(rt("Pas de question ni d'alerte pendant ce temps ; les réunions et tes rappels passent quand même.").font(reg(12.5)).color(SUB));
+        let sc = design::Scale { step: 5.0, label_every: 6, min: 5.0, max: 480.0 };
+        let mut v = if on { (((self.m.dnd_until - now) as f32 / 60_000.0 / 5.0).ceil() * 5.0) as u32 } else { self.m.dnd_min };
+        if design::ruler_pick(ui, "dnd", &mut v, &sc, peach, &design::hm_label) {
+            self.m.dnd_min = v;
+            if on { self.m.dnd_until = now + v as i64 * 60_000; }
+        }
+        ui.horizontal(|ui| {
+            if on {
+                if design::tint_pill(ui, "Arrêter", Some(Icon::Stop), pal().over, true).clicked() { self.m.dnd_until = 0; self.island(Icon::Bell, "Notifications rétablies", pal().ok); }
+            } else if design::tint_pill(ui, "Activer", Some(Icon::Mute), peach, true).clicked() {
+                self.m.dnd_until = now + self.m.dnd_min as i64 * 60_000;
+                self.island(Icon::Mute, format!("Ne pas déranger jusqu'à {}", hm(self.m.dnd_until)), peach);
+                self.view = View::Collapsed;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let until = if on { self.m.dnd_until } else { now + v as i64 * 60_000 };
+                ui.label(rt(hm(until)).font(reg(34.0)).color(peach));
+                ui.label(rt(if on { "en silence jusqu'à" } else { "jusqu'à" }).font(reg(12.5)).color(SUB));
+            });
+        });
+    }
 
     pub(crate) fn summary_view(&mut self, ui: &mut egui::Ui) {
         let (by, total) = self.today_summary();
@@ -389,6 +454,7 @@ impl App {
                 });
             });
         }
+        self.eod_card(ui, total, goal);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if pill(ui, "Copier le bilan", false, true).clicked() {
@@ -400,7 +466,43 @@ impl App {
             if pill(ui, "Fermer", true, true).clicked() { self.view = View::Collapsed; }
         });
     }
-    pub(crate) fn summary_h(&self) -> f32 { 140.0 + 30.0 * self.today_summary().0.len().clamp(1, 7) as f32 }
+    pub(crate) fn summary_h(&self) -> f32 { 140.0 + 30.0 * self.today_summary().0.len().clamp(1, 7) as f32 + if self.eod_task().is_some() { 156.0 } else { 0.0 } }
+
+    /// La tâche du moment (minuteur en marche, sinon la tâche choisie).
+    fn eod_task(&self) -> Option<String> {
+        self.focus.run.as_ref().map(|r| r.text.clone()).or_else(|| self.focus.current.clone()).filter(|t| !t.trim().is_empty())
+    }
+
+    /// Fin de journée : une règle pour enregistrer le reste (par défaut ce qui manque pour l'objectif) sur la tâche du moment.
+    fn eod_card(&mut self, ui: &mut egui::Ui, total: i64, goal: i64) {
+        let Some(task) = self.eod_task() else { return };
+        let peach = design::peach();
+        let running = self.focus.run.as_ref().map(|_| self.focus.elapsed_ms(now_ms()) / 60_000).unwrap_or(0);
+        let left = ((goal - total - running).max(0) as u32 / 15) * 15;
+        let mut v = self.m.eod_min.unwrap_or(left.max(15));
+        ui.add_space(8.0);
+        design::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(rt("Fin de journée").font(bold(12.0)).color(SUB));
+                ui.label(rt(format!("· {} {}", tr("il manque"), dur((goal - total - running).max(0) * 60))).font(reg(12.0)).color(FAINT));
+            });
+            let sc = design::Scale { step: 15.0, label_every: 4, min: 15.0, max: 600.0 };
+            if design::ruler_pick(ui, "fin-journee", &mut v, &sc, peach, &design::hm_label) { self.m.eod_min = Some(v); }
+            ui.horizontal(|ui| {
+                let label = format!("{} {}", tr("Tout enregistrer"), dur(v as i64 * 60));
+                if design::tint_pill(ui, &label, Some(Icon::Check), peach, true).hover_tr("Le minuteur en cours est arrêté et enregistré d'abord ; ce temps finit maintenant").clicked() {
+                    if self.focus.run.is_some() { self.stop_run(); }
+                    let now = now_ms();
+                    let a = now - v as i64 * 60_000;
+                    match self.queue.push(a, now, &task) {
+                        Ok(_) => { self.logged(a, now, &task); self.island(Icon::Check, format!("{} · {}", dur(v as i64 * 60), short(&task, 34)), pal().ok); self.last_pending = self.queue.pending().len(); self.m.eod_min = None; }
+                        Err(e) => self.toast(format!("Erreur : {e}"), pal().warn, 5.0),
+                    }
+                }
+                ui.label(rt(format!("→ {}", short(&task, 34))).font(bold(13.5)));
+            });
+        });
+    }
 
     pub(crate) fn settings_view(&mut self, ui: &mut egui::Ui) {
         self.header(ui, "Réglages", "enregistrés tout de suite dans config.json");
