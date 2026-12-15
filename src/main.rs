@@ -9,7 +9,7 @@ mod ui;
 
 use chrono::{Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
-use perch::worklog::{config::{data_dir, Config}, plan::{Plans, Task}, queue::Queue, schedule::*, server};
+use perch::worklog::{config::{data_dir, Config}, focus::Focus, plan::{Meeting, Plans, Task}, queue::Queue, schedule::*, server};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ui::icons::{self, Icon};
@@ -58,7 +58,7 @@ fn fonts(ctx: &egui::Context) {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum View { Collapsed, Peek, Ask, Tasks }
+enum View { Collapsed, Peek, Ask, Tasks, Meeting }
 
 struct Toast { text: String, color: Color32, until: Instant }
 
@@ -88,6 +88,10 @@ struct App {
     battery_alerted: u8,
     last_pending: usize,
     last_frame: Instant,
+    focus: Focus,
+    /// Réunions déjà annoncées : (début, 5 = « dans 5 min », 0 = « c'est l'heure »).
+    meeting_alerts: Vec<(i64, u8)>,
+    meeting_card: Option<(Meeting, Instant)>,
 }
 
 impl App {
@@ -120,7 +124,7 @@ impl App {
         Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: View::Collapsed, ask_end: 0, text: String::new(), last_answer: String::new(),
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
                hover_since: None, left_at: None, passthrough: None, placed: None, media, last_media: None, art: None, battery: None,
-               battery_alerted: 100, last_pending, last_frame: Instant::now() }
+               battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None }
     }
 
     fn sctx(&self) -> Ctx {
@@ -131,7 +135,28 @@ impl App {
     fn toast(&mut self, text: impl Into<String>, color: Color32, secs: f32) {
         self.toast = Some(Toast { text: text.into(), color, until: Instant::now() + Duration::from_secs_f32(secs) });
     }
-    fn open_ask(&mut self, end: i64) { self.ask_end = end; self.sched.asking = true; self.text.clear(); self.view = View::Ask; }
+    fn open_ask(&mut self, end: i64) {
+        self.ask_end = end; self.sched.asking = true; self.view = View::Ask;
+        // la tâche en cours est proposée d'office : Entrée suffit si rien n'a changé
+        self.text = self.focus.current.clone().unwrap_or_default();
+    }
+    fn start_run(&mut self, goal: Option<u32>) {
+        if self.focus.start(now_ms(), goal) {
+            let t = self.focus.current.clone().unwrap_or_default();
+            self.toast(format!("Minuteur lancé · {}", short(&t, 30)), PINK, 2.0);
+        }
+    }
+    fn stop_run(&mut self) {
+        let now = now_ms();
+        match self.focus.stop(now) {
+            Some((a, b, t)) => match self.queue.push(a, b, &t) {
+                Ok(_) => { self.toast(format!("{} min · {}", (b - a) / 60_000, short(&t, 34)), OK, 3.0); self.last_pending = self.queue.pending().len(); }
+                Err(e) => self.toast(format!("Erreur : {e}"), WARN, 5.0),
+            },
+            None => self.toast("Moins d'une minute : rien d'enregistré", SUB, 2.0),
+        }
+        self.sched.since = now;
+    }
     fn next_at(&self) -> i64 { self.sched.since + self.cfg.interval_min as i64 * 60_000 }
     fn frac(&self) -> f32 { ((now_ms() - self.sched.since) as f32 / (self.cfg.interval_min as f32 * 60_000.0)).clamp(0.0, 1.0) }
     fn paused(&self) -> bool { now_ms() < self.sched.paused_until }
@@ -139,6 +164,26 @@ impl App {
 
     /// Horloge de la question, rappel du matin, événements système (batterie, musique, relève par l'extension).
     fn tick(&mut self) {
+        let now = now_ms();
+        // minuteur en marche : son temps sera enregistré à l'arrêt, la question périodique attend
+        if self.focus.run.is_some() { self.sched.since = now; }
+        if self.focus.goal_reached(now) {
+            let g = self.focus.run.as_ref().and_then(|r| r.goal_min).unwrap_or(0);
+            self.toast(format!("{g} min de concentration : pense à faire une pause"), PINK, 8.0);
+        }
+        if let Some(m) = self.plans.next_meeting(now) {
+            let until = m.start - now;
+            if until > 0 && until <= 5 * 60_000 && !self.meeting_alerts.contains(&(m.start, 5)) {
+                self.meeting_alerts.push((m.start, 5));
+                self.toast(format!("Dans {} min · {}", (until + 59_999) / 60_000, short(&m.title, 40)), ACCENT, 6.0);
+            }
+            if until <= 30_000 && now < m.start + 3 * 60_000 && !self.meeting_alerts.contains(&(m.start, 0)) && matches!(self.view, View::Collapsed | View::Peek) {
+                self.meeting_alerts.push((m.start, 0));
+                self.meeting_card = Some((m, Instant::now()));
+                self.view = View::Meeting;
+            }
+        }
+        if self.view == View::Meeting && self.meeting_card.as_ref().is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(180)) { self.view = View::Collapsed; self.meeting_card = None; }
         let c = self.sctx();
         match self.sched.tick(&c) {
             Action::Wait => {}
@@ -186,12 +231,16 @@ impl App {
             self.history.retain(|h| !h.eq_ignore_ascii_case(&t));
             self.history.insert(0, t.clone());
             self.history.truncate(30);
+            if !t.starts_with("Réunion : ") { self.focus.set_current(&t); }
             self.last_answer = t;
         }
         self.sched.since = if now - self.ask_end < 5 * 60_000 { self.ask_end } else { now };
         self.sched.asking = false;
         self.view = View::Collapsed;
     }
+
+    /// Réunion qui commence dans moins de 15 min (ou en cours).
+    fn soon(&self) -> Option<Meeting> { let n = now_ms(); self.plans.next_meeting(n).filter(|m| m.start - n <= 15 * 60_000) }
 
     fn task_label(t: &Task) -> String { if t.key.starts_with('@') { t.summary.clone() } else { format!("{} {}", t.key, t.summary) } }
 
@@ -200,12 +249,17 @@ impl App {
         match self.view {
             View::Ask => vec2(580.0, 178.0),
             View::Tasks => vec2(480.0, 84.0 + 30.0 * self.planned().len().clamp(1, 7) as f32),
-            View::Peek => vec2(500.0, if media { 218.0 } else { 112.0 }),
+            View::Peek => {
+                let meeting = self.plans.next_meeting(now_ms()).is_some_and(|m| m.start - now_ms() < 12 * 3_600_000);
+                vec2(500.0, 24.0 + 50.0 + if meeting { 50.0 } else { 0.0 } + if media { 160.0 } else { 0.0 } + 56.0)
+            }
+            View::Meeting => vec2(470.0, 104.0),
             View::Collapsed => match &self.toast {
                 Some(t) => {
                     let w = ctx.fonts_mut(|f| f.layout_no_wrap(t.text.clone(), reg(13.5), INK).size().x);
                     vec2((w + 70.0).clamp(220.0, 620.0), 38.0)
                 }
+                None if self.focus.run.is_some() || self.soon().is_some() => vec2(320.0, 34.0),
                 None => vec2(if media { 250.0 } else { 220.0 }, 34.0),
             },
         }
@@ -349,10 +403,11 @@ impl eframe::App for App {
                 View::Peek => self.peek(&mut child),
                 View::Ask => self.ask(&mut child),
                 View::Tasks => self.tasks(&mut child),
+                View::Meeting => self.meeting(&mut child),
             }
         }
 
-        let playing = self.media.get().is_some_and(|m| m.playing);
+        let playing = self.media.get().is_some_and(|m| m.playing) || self.focus.run.is_some();
         if moving || settle < 1.0 { ctx.request_repaint(); }
         else if playing && self.view != View::Ask { ctx.request_repaint_after(Duration::from_millis(60)); }
         else { ctx.request_repaint_after(Duration::from_millis(500)); }
@@ -367,6 +422,29 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 4.0, color);
                 ui.label(RichText::new(text).font(reg(13.5)).color(INK));
+            });
+            return;
+        }
+        if let Some(r) = self.focus.run.clone() {
+            let el = self.focus.elapsed_ms(now_ms()) as f64 / 1000.0;
+            ui.horizontal_centered(|ui| {
+                let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+                let pulse = 0.6 + 0.4 * (ui.input(|i| i.time) as f32 * 3.0).sin().abs();
+                ui.painter().circle_filled(d.center(), 4.5, PINK.gamma_multiply(pulse));
+                ui.label(RichText::new(short(&r.text, 26)).font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new(mmss(el)).font(bold(13.0)).color(PINK)); });
+            });
+            return;
+        }
+        if let Some(m) = self.soon() {
+            let until = (m.start - now_ms()) / 60_000;
+            ui.horizontal_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                icons::paint(ui.painter(), r, Icon::Calendar, ACCENT);
+                ui.label(RichText::new(short(&m.title, 24)).font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(if until > 0 { format!("dans {until} min") } else { "en cours".into() }).font(bold(12.5)).color(ACCENT));
+                });
             });
             return;
         }
@@ -399,7 +477,8 @@ impl App {
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                let title = if paused { format!("En pause jusqu'à {}", hm(self.sched.paused_until)) } else { format!("Prochaine question à {}", hm(self.next_at())) };
+                let title = if self.focus.run.is_some() { "Question suspendue pendant le minuteur".to_string() }
+                    else if paused { format!("En pause jusqu'à {}", hm(self.sched.paused_until)) } else { format!("Prochaine question à {}", hm(self.next_at())) };
                 ui.label(RichText::new(title).font(bold(if compact { 13.5 } else { 16.0 })));
                 if !compact {
                     let mut sub = format!("Depuis {}", hm(self.sched.since));
@@ -428,8 +507,76 @@ impl App {
         }
     }
 
+    /// Tâche en cours et minuteur.
+    fn focus_block(&mut self, ui: &mut egui::Ui) {
+        let running = self.focus.run.clone();
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());
+            icons::paint(ui.painter(), r, Icon::Target, if running.is_some() { PINK } else { SUB });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(if running.is_some() { "Minuteur" } else { "Tâche en cours" }).font(reg(11.5)).color(SUB));
+                match running.as_ref().map(|r| r.text.clone()).or_else(|| self.focus.current.clone()) {
+                    Some(t) => { ui.label(RichText::new(short(&t, 36)).font(bold(15.0))); }
+                    None => {
+                        let has = !self.planned().is_empty();
+                        let l = ui.add(egui::Label::new(RichText::new(if has { "Choisir parmi les tâches prévues" } else { "Réponds à une question pour la définir" }).font(reg(14.0)).color(FAINT)).sense(egui::Sense::click()));
+                        if has && l.clicked() { self.view = View::Tasks; }
+                    }
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if running.is_some() {
+                    if icons::button(ui, Icon::Stop, 18.0, "Arrêter et enregistrer").clicked() { self.stop_run(); }
+                    ui.label(RichText::new(mmss(self.focus.elapsed_ms(now_ms()) as f64 / 1000.0)).font(bold(20.0)).color(PINK));
+                } else if self.focus.current.is_some() {
+                    if icons::button(ui, Icon::Play, 18.0, "Démarrer le minuteur").clicked() { self.start_run(None); }
+                    for g in [50u32, 25] {
+                        if ui.add(egui::Button::new(RichText::new(format!("{g}")).font(reg(12.5))).fill(FIELD).corner_radius(12)).on_hover_text(format!("Session de {g} min")).clicked() { self.start_run(Some(g)); }
+                    }
+                }
+            });
+        });
+    }
+
+    /// Prochaine réunion du jour.
+    fn meeting_row(&mut self, ui: &mut egui::Ui) {
+        let now = now_ms();
+        let Some(m) = self.plans.next_meeting(now).filter(|m| m.start - now < 12 * 3_600_000) else { return };
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());
+            icons::paint(ui.painter(), r, Icon::Calendar, ACCENT);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let until = (m.start - now) / 60_000;
+                let when = if until <= 0 { "en cours".to_string() } else if until < 60 { format!("dans {until} min") } else { format!("dans {}h{:02}", until / 60, until % 60) };
+                ui.label(RichText::new(format!("{} – {} · {when}", hm(m.start), hm(m.end))).font(reg(11.5)).color(SUB));
+                ui.label(RichText::new(short(&m.title, 36)).font(bold(15.0)));
+            });
+            if let Some(url) = m.join.clone() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if pill(ui, "Rejoindre", true, true).clicked() { sys::open_url(&url); } });
+            }
+        });
+    }
+
     fn peek(&mut self, ui: &mut egui::Ui) {
-        let Some(m) = self.media.get() else { self.worklog_block(ui, false); return; };
+        self.focus_block(ui);
+        self.meeting_row(ui);
+        ui.add_space(6.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(r, 0, Color32::from_rgb(26, 26, 30));
+        ui.add_space(6.0);
+        if let Some(m) = self.media.get() { self.media_block(ui, &m); }
+        self.worklog_block(ui, true);
+        ui.add_space(4.0);
+        let w = ui.available_width();
+        progress(ui, self.frac(), if self.paused() { FAINT } else { ACCENT }, w);
+    }
+
+    fn media_block(&mut self, ui: &mut egui::Ui, m: &Media) {
+        let m = m.clone();
         let art = self.art_texture(ui.ctx(), &m);
         // lecture en cours
         ui.horizontal(|ui| {
@@ -469,12 +616,28 @@ impl App {
             if icons::button(ui, if m.playing { Icon::Pause } else { Icon::Play }, 26.0, "Lecture / pause").clicked() { self.media.send(MediaCmd::Toggle); }
             if icons::button(ui, Icon::Next, 22.0, "Suivant").clicked() { self.media.send(MediaCmd::Next); }
         });
-        // séparateur fin puis la question
         ui.add_space(4.0);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
         ui.painter().rect_filled(r, 0, Color32::from_rgb(26, 26, 30));
-        ui.add_space(4.0);
-        self.worklog_block(ui, true);
+        ui.add_space(6.0);
+    }
+
+    fn meeting(&mut self, ui: &mut egui::Ui) {
+        let Some((m, _)) = self.meeting_card.clone() else { self.view = View::Collapsed; return };
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::hover());
+            icons::paint(ui.painter(), r, Icon::Calendar, ACCENT);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(format!("C'est l'heure · {} – {}", hm(m.start), hm(m.end))).font(reg(12.5)).color(SUB));
+                ui.label(RichText::new(short(&m.title, 34)).font(bold(17.0)));
+            });
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if let Some(url) = &m.join { if pill(ui, "Rejoindre", true, true).clicked() { sys::open_url(url); self.view = View::Collapsed; self.meeting_card = None; } }
+            if pill(ui, "Plus tard", false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.view = View::Collapsed; self.meeting_card = None; }
+        });
     }
 
     fn ask(&mut self, ui: &mut egui::Ui) {
@@ -494,7 +657,8 @@ impl App {
 
         let mut pick: Option<String> = None;
         let planned: Vec<String> = self.planned().iter().filter(|t| !t.done).map(App::task_label).collect();
-        let recent: Vec<String> = self.queue.recent_texts(&self.history, 6).into_iter().filter(|t| !planned.contains(t)).collect();
+        let mut recent: Vec<String> = self.plans.meetings_between(self.sched.since, self.ask_end).into_iter().map(|m| format!("Réunion : {}", m.title)).collect();
+        recent.extend(self.queue.recent_texts(&self.history, 6).into_iter().filter(|t| !planned.contains(t)));
         ui.add_space(4.0);
         egui::ScrollArea::horizontal().id_salt("chips").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -527,7 +691,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new("Aujourd'hui").font(bold(17.0)));
-                ui.label(RichText::new(format!("{left} tâche{} à faire sur {}", if left > 1 { "s" } else { "" }, list.len())).font(reg(13.0)).color(SUB));
+                ui.label(RichText::new(format!("{left} à faire sur {} · clique une tâche pour la mettre en cours", list.len())).font(reg(13.0)).color(SUB));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill(ui, "OK", true, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) { self.view = View::Collapsed; }
@@ -535,7 +699,8 @@ impl App {
         });
         ui.add_space(6.0);
         for t in list.into_iter().take(7) {
-            ui.horizontal(|ui| {
+            let label = App::task_label(&t);
+            let row = ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
                 icons::paint(ui.painter(), r, if t.done { Icon::Check } else { Icon::Circle }, if t.done { OK } else { SUB });
                 if !t.key.starts_with('@') { ui.label(RichText::new(&t.key).font(bold(13.5)).color(if t.done { FAINT } else { ACCENT })); }
@@ -546,7 +711,14 @@ impl App {
                         ui.label(RichText::new(format!("{}h{:02}", sec / 3600, (sec % 3600) / 60)).font(reg(13.0)).color(SUB));
                     });
                 }
-            });
+            }).response;
+            let row = ui.interact(row.rect, ui.id().with(("tache", &label)), egui::Sense::click());
+            if row.hovered() { ui.painter().rect_filled(row.rect.expand2(vec2(8.0, 1.0)), 8, Color32::from_white_alpha(10)); }
+            if row.clicked() && !t.done {
+                self.focus.set_current(&label);
+                self.toast(format!("En cours : {}", short(&label, 36)), ACCENT, 2.0);
+                self.view = View::Collapsed;
+            }
         }
     }
 }

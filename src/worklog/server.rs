@@ -1,6 +1,6 @@
 //! Serveur HTTP minimal sur 127.0.0.1 (std uniquement). Jamais d'en-tête CORS : une page web ne peut pas lire
 //! les réponses, et l'en-tête X-WLP obligatoire force un pré-vol qu'on refuse, donc une page ne peut rien appeler.
-use super::plan::{Day, Plans};
+use super::plan::{Day, Meeting, Plans};
 use super::queue::Queue;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -87,13 +87,17 @@ fn handle(s: TcpStream, q: &Queue, p: &Plans, o: &Opts) -> std::io::Result<()> {
             }
         }
         ("POST", "/wlp/v1/plan") => {
-            let days: Vec<Day> = match serde_json::from_slice::<serde_json::Value>(&r.body).ok().and_then(|v| serde_json::from_value(v["days"].clone()).ok()) {
-                Some(v) => v,
-                None => return send(&s, 400, json!({ "error": "days attendus" })),
-            };
-            match p.put(days) {
-                Ok(n) => send(&s, 200, json!({ "days": n })),
-                Err(e) => send(&s, 400, json!({ "error": e.to_string() })),
+            let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            let Some(days) = serde_json::from_value::<Vec<Day>>(v["days"].clone()).ok() else { return send(&s, 400, json!({ "error": "days attendus" })) };
+            // « meetings » est facultatif : absent = on garde les réunions connues
+            let meetings = if v.get("meetings").is_some() {
+                match serde_json::from_value::<Vec<Meeting>>(v["meetings"].clone()) { Ok(m) => Some(m), Err(_) => return send(&s, 400, json!({ "error": "meetings illisibles" })) }
+            } else { None };
+            let r1 = p.put(days);
+            let r2 = meetings.map(|m| p.put_meetings(m)).transpose();
+            match (r1, r2) {
+                (Ok(n), Ok(m)) => send(&s, 200, json!({ "days": n, "meetings": m })),
+                (Err(e), _) | (_, Err(e)) => send(&s, 400, json!({ "error": e.to_string() })),
             }
         }
         _ => send(&s, 404, json!({ "error": "inconnu" })),

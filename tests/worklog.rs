@@ -62,10 +62,21 @@ fn serveur_protocole_v1() {
     assert_eq!(http(p, "POST", "/wlp/v1/ack", EXT, "pas du json").0, 400);
     assert_eq!(http(p, "GET", "/autre", EXT, "").0, 404);
     let body = r#"{"days":[{"date":"2026-12-16","tasks":[{"key":"ABC-1","summary":"API","sec":7200},{"key":"@CLASSER-1","summary":"Mails","done":true}]}]}"#;
-    assert_eq!(http(p, "POST", "/wlp/v1/plan", EXT, body), (200, serde_json::json!({ "days": 1 })));
+    assert_eq!(http(p, "POST", "/wlp/v1/plan", EXT, body), (200, serde_json::json!({ "days": 1, "meetings": null })));
     let t = Plans::open(d.join("plan.json")).tasks("2026-12-16");
     assert_eq!((t.len(), t[0].sec, t[1].done), (2, Some(7200), true));
     assert!(plans.tasks("2026-12-17").is_empty());
+    // réunions : liste complète remplacée, URL non https retirée
+    let body = r#"{"days":[],"meetings":[{"start":2000,"end":3000,"title":"Point","join":"https://teams.microsoft.com/l/meetup-join/x"},{"start":500,"end":900,"title":"Daily","join":"javascript:alert(1)"},{"start":5,"end":1,"title":"faux"}]}"#;
+    assert_eq!(http(p, "POST", "/wlp/v1/plan", EXT, body).1["meetings"], 2);
+    let next = plans.next_meeting(600).unwrap();
+    assert_eq!((next.title.as_str(), next.join.clone()), ("Daily", None));
+    assert_eq!(plans.next_meeting(1000).unwrap().title, "Point");
+    assert!(plans.next_meeting(3000).is_none());
+    assert_eq!(plans.meetings_between(800, 2500).len(), 2);
+    assert_eq!(Plans::open(d.join("plan.json")).tasks("2026-12-16").len(), 2);   // relu après redémarrage
+    assert_eq!(http(p, "POST", "/wlp/v1/plan", EXT, r#"{"days":[]}"#).1["meetings"], serde_json::Value::Null);
+    assert_eq!(plans.next_meeting(1000).unwrap().title, "Point");                  // gardées
 }
 
 #[test]

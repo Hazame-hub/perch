@@ -151,3 +151,17 @@ impl MediaWatch {
     pub fn get(&self) -> Option<Media> { self.now.lock().unwrap().clone() }
     pub fn send(&self, c: MediaCmd) { if let Some(t) = &self.tx { let _ = t.send(c); } }
 }
+
+/// Ouvre une adresse https dans l'application par défaut (navigateur, Teams…). Rien d'autre n'est accepté.
+pub fn open_url(url: &str) {
+    if !url.starts_with("https://") { return; }
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let _ = ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);
+    }
+    #[cfg(not(windows))]
+    { let _ = std::process::Command::new("xdg-open").arg(url).spawn(); }
+}
