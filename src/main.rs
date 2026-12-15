@@ -262,6 +262,7 @@ impl App {
     }
     fn start_run(&mut self, goal: Option<u32>) {
         if self.focus.run.is_none() && self.focus.current.is_none() { self.ask_task(more::After::Timer(goal)); return; }
+        if self.focus.run.is_none() && !self.working { self.set_working(true); }
         if self.focus.start(now_ms(), goal) {
             let t = self.focus.current.clone().unwrap_or_default();
             self.island(Icon::Target, format!("Minuteur lancé · {}", short(&t, 30)), pal().pink);
@@ -801,11 +802,12 @@ impl App {
             let el = self.focus.elapsed_ms(now_ms()) as f64 / 1000.0;
             ui.horizontal_centered(|ui| {
                 let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
-                let pulse = 0.6 + 0.4 * (ui.input(|i| i.time) as f32 * 3.0).sin().abs();
-                ui.painter().circle_filled(d.center(), 4.5, pal().pink.gamma_multiply(pulse));
+                let paused = self.focus.is_paused();
+                let pulse = if paused { 0.5 } else { 0.6 + 0.4 * (ui.input(|i| i.time) as f32 * 3.0).sin().abs() };
+                ui.painter().circle_filled(d.center(), 4.5, if paused { SUB } else { pal().pink.gamma_multiply(pulse) });
                 ui.label(RichText::new(short(&r.text, 26)).font(reg(13.0)));
-                let left = self.pomo_left();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new(left.unwrap_or_else(|| mmss(el))).font(bold(13.0)).color(pal().pink)); });
+                let left = if paused { Some("en pause".to_string()) } else { self.pomo_left() };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new(left.unwrap_or_else(|| mmss(el))).font(bold(13.0)).color(if paused { SUB } else { pal().pink })); });
             });
             return;
         }
@@ -835,12 +837,14 @@ impl App {
         ui.horizontal_centered(|ui| {
             match (&media, art) {
                 (Some(_), Some(tex)) => { ui.add(egui::Image::new(&tex).fit_to_exact_size(vec2(20.0, 20.0)).corner_radius(5)); }
+                // hors mode travail : une invitation, pas un anneau vide
+                _ if !self.working => { let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover()); icons::paint(ui.painter(), r.shrink(3.0), Icon::Play, SUB); }
                 _ => { ring(ui, 18.0, frac, if paused { FAINT } else { pal().accent }); }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match &media {
                     Some(m) => bars(ui, m.playing, 14.0, mc),
-                    None => { ui.label(RichText::new(if !self.working { "arrêté".to_string() } else if paused { "pause".to_string() } else { format!("{mins} min") }).font(reg(12.5)).color(SUB)); }
+                    None => { ui.label(RichText::new(if !self.working { "Commencer".to_string() } else if paused { "pause".to_string() } else { format!("{mins} min") }).font(reg(12.5)).color(SUB)); }
                 }
                 if let Some(b) = self.battery.filter(|b| !b.charging && b.percent <= 20) { ui.label(RichText::new(format!("{} %", b.percent)).font(bold(12.5)).color(pal().warn)); }
                 self.privacy_dots(ui);

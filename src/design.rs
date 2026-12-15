@@ -201,40 +201,64 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let paused = p.paused.is_some();
-                        if pill(ui, if paused { "Reprendre" } else { "Pause" }, true, true).clicked() { self.pomo_toggle_pause(); }
+                        if pill(ui, if paused { "▶  Reprendre" } else { "Pause" }, true, true).clicked() { self.timer_toggle_pause(); }
+                        if pill(ui, "Remettre à zéro", false, true).on_hover_text("Repartir pour une phase complète").clicked() { self.timer_reset(); }
                         if pill(ui, "+5 min", false, true).clicked() && let Some(p) = self.m.pomo.as_mut() { p.add_min(5); }
-                        if pill(ui, "Arrêter", false, true).clicked() { self.pomo_stop(); }
+                        if pill(ui, "■  Arrêter", false, true).on_hover_text("Arrêter et enregistrer le temps de travail").clicked() { self.pomo_stop(); }
                     });
                 });
             } else if let Some(r) = self.focus.run.clone() {
                 let el = self.focus.elapsed_ms(n);
+                let paused = self.focus.is_paused();
                 let goal = r.goal_min.map(|g| g as i64 * 60_000);
-                big_ring(ui, 118.0, goal.map(|g| el as f32 / g as f32).unwrap_or((el % 3_600_000) as f32 / 3_600_000.0), pal().pink, &mmss(el as f64 / 1000.0),
-                         &goal.map(|g| format!("sur {} min", g / 60_000)).unwrap_or_else(|| "minuteur".into()));
-                ui.add_space(14.0);
-                ui.vertical(|ui| {
-                    ui.add_space(20.0);
-                    ui.label(RichText::new("Minuteur en cours").font(reg(12.5)).color(SUB));
-                    ui.label(RichText::new(short(&r.text, 34)).font(bold(17.0)));
-                    ui.add_space(8.0);
-                    if pill(ui, "Arrêter et enregistrer", true, true).clicked() { self.stop_run(); }
-                });
-            } else {
-                big_ring(ui, 118.0, 0.0, pal().pink, &format!("{}:00", self.cfg.pomodoro_min), "Pomodoro");
+                // avec objectif : compte à rebours ; libre : temps écoulé
+                let (big, frac) = match goal { Some(g) => (mmss((g - el).max(0) as f64 / 1000.0), 1.0 - el as f32 / g as f32), None => (mmss(el as f64 / 1000.0), (el % 3_600_000) as f32 / 3_600_000.0) };
+                big_ring(ui, 118.0, frac, if paused { SUB } else { pal().pink }, &big, &goal.map(|g| format!("sur {} min", g / 60_000)).unwrap_or_else(|| "écoulé".into()));
                 ui.add_space(14.0);
                 ui.vertical(|ui| {
                     ui.add_space(14.0);
-                    ui.label(RichText::new("Tâche").font(reg(12.5)).color(SUB));
+                    ui.label(RichText::new(if paused { "En pause" } else { "Minuteur en cours" }).font(reg(12.5)).color(SUB));
+                    ui.label(RichText::new(short(&r.text, 34)).font(bold(17.0)));
+                    ui.label(RichText::new(format!("{} de travail enregistrées à l'arrêt", mmss(el as f64 / 1000.0))).font(reg(12.0)).color(FAINT));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if pill(ui, if paused { "▶  Reprendre" } else { "Pause" }, true, true).clicked() { self.timer_toggle_pause(); }
+                        if pill(ui, "Remettre à zéro", false, true).on_hover_text("Enregistre le temps déjà fait, puis repart de zéro").clicked() { self.timer_reset(); }
+                        if pill(ui, "■  Arrêter", false, true).on_hover_text("Arrêter et enregistrer").clicked() { self.stop_run(); }
+                    });
+                });
+            } else {
+                // 1. choisir le mode, 2. un seul bouton Démarrer
+                let mode = self.m.timer_mode.min(2);
+                let (big, small) = match mode { 0 => (format!("{}:00", self.cfg.pomodoro_min), "Pomodoro".to_string()), 1 => ("50:00".into(), "concentration".into()), _ => ("0:00".into(), "chrono libre".into()) };
+                let (ring_r, _) = ui.allocate_exact_size(vec2(118.0, 118.0), egui::Sense::hover());
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ring_r));
+                big_ring(&mut child, 118.0, 0.0, pal().pink, &big, &small);
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
                     let t = self.focus.current.clone();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Tâche").font(reg(12.5)).color(SUB));
+                        if t.is_some() && ui.add(egui::Label::new(RichText::new("changer").font(reg(12.0)).color(pal().accent)).sense(egui::Sense::click())).clicked() { self.ask_task(more::After::Nothing); }
+                    });
                     let l = ui.add(egui::Label::new(RichText::new(short(t.as_deref().unwrap_or("Choisir une tâche…"), 34)).font(bold(17.0))
                         .color(if t.is_some() { INK } else { pal().accent })).sense(egui::Sense::click()));
                     if l.clicked() { self.ask_task(more::After::Nothing); }
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if pill(ui, &format!("Pomodoro {} min", self.cfg.pomodoro_min), true, true).clicked() { self.pomo_start(); }
-                        if pill(ui, "50 min", false, true).clicked() { self.start_run(Some(50)); }
-                        if pill(ui, "Libre", false, true).clicked() { self.start_run(None); }
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, label) in [(0u8, format!("Pomodoro {}", self.cfg.pomodoro_min)), (1, "50 min".to_string()), (2, "Libre".to_string())] {
+                            let on = mode == i;
+                            let b = egui::Button::new(RichText::new(label).font(reg(12.5)).color(if on { INK } else { SUB }))
+                                .fill(if on { pal().pink.gamma_multiply(0.35) } else { FIELD }).corner_radius(12);
+                            if ui.add(b).clicked() { self.m.timer_mode = i; }
+                        }
                     });
+                    ui.add_space(6.0);
+                    if pill(ui, "▶  Démarrer", true, true).clicked() {
+                        match mode { 0 => self.pomo_start(), 1 => self.start_run(Some(50)), _ => self.start_run(None) }
+                    }
                 });
             }
         });

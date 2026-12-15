@@ -41,6 +41,8 @@ pub(crate) struct More {
     pub measured: Option<(View, f32)>,
     /// Fin de phase du Pomodoro en attente de réponse.
     pub pomo_end: Option<(design::PomoEnd, Instant)>,
+    /// Onglet Minuteur : mode choisi avant de démarrer (0 Pomodoro, 1 50 min, 2 libre).
+    pub timer_mode: u8,
     /// Dernier VS Code / code-server vu au premier plan, avec la clé tirée de sa branche, et quand.
     pub ide: Option<(Ide, Option<String>, i64)>,
     /// Temps passé dans l'éditeur sans mode travail (pour la proposition « Commencer ? »).
@@ -85,6 +87,7 @@ impl More {
             tab_swipe: 0.0,
             measured: None,
             pomo_end: None,
+            timer_mode: 0,
             ide: None,
             code_ms: 0,
             nudge: None,
@@ -263,6 +266,7 @@ impl App {
     pub(crate) fn pomo_start(&mut self) {
         let d = pomodoro::Durations { work_min: self.cfg.pomodoro_min, short_min: self.cfg.break_min, long_min: self.cfg.long_break_min, long_every: self.cfg.long_break_every };
         if self.focus.run.is_none() && self.focus.current.is_none() { self.ask_task(After::Pomodoro); return; }
+        if !self.working { self.set_working(true); }
         if self.focus.run.is_none() { self.focus.start(now_ms(), None); }
         self.m.pomo = Some(Pomodoro::start(now_ms(), d));
         self.island(Icon::Tomato, format!("Pomodoro · {} min de travail", d.work_min), pal().pink);
@@ -616,11 +620,28 @@ impl App {
     pub(crate) fn pomo_toggle_pause(&mut self) {
         let n = now_ms();
         let Some(p) = self.m.pomo.as_mut() else { return };
-        if p.paused.is_some() {
-            let d = p.resume(n);
-            // le temps de pause ne compte pas dans la saisie
-            if let Some(r) = self.focus.run.as_mut() { r.start += d; }
-        } else { p.pause(n); }
+        // le temps de pause ne compte pas dans la saisie
+        if p.paused.is_some() { p.resume(n); self.focus.resume(n); } else { p.pause(n); self.focus.pause(n); }
+    }
+    /// Pause / reprise du minuteur affiché (Pomodoro ou minuteur libre).
+    pub(crate) fn timer_toggle_pause(&mut self) {
+        let n = now_ms();
+        if self.m.pomo.is_some() { self.pomo_toggle_pause(); }
+        else if self.focus.is_paused() { self.focus.resume(n); }
+        else { self.focus.pause(n); }
+    }
+    /// Remet à zéro : le Pomodoro repart pour une phase complète ; le minuteur libre enregistre ce qui est fait puis repart de 0.
+    pub(crate) fn timer_reset(&mut self) {
+        let n = now_ms();
+        if let Some(p) = self.m.pomo.as_mut() {
+            if p.paused.is_some() { p.resume(n); self.focus.resume(n); }
+            p.restart_phase(n);
+            self.island(Icon::Tomato, "Remis à zéro", pal().pink);
+        } else if let Some(r) = self.focus.run.clone() {
+            self.stop_run();
+            self.start_run(r.goal_min);
+            self.island(Icon::Target, "Minuteur remis à zéro", pal().pink);
+        }
     }
 
     // ---------- carte de rappel ----------
