@@ -43,7 +43,7 @@ fn run(c: &Cmd, args: &[&str]) -> Result<(i32, String, String), String> {
     Ok((o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()))
 }
 
-fn first_line(s: &str) -> String { s.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| short(l, 80)).unwrap_or_else(|| "erreur".into()) }
+fn first_line(s: &str) -> String { s.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| short(l.trim_start_matches("pamssh:").trim(), 80)).unwrap_or_else(|| "erreur".into()) }
 
 impl Pam {
     pub fn start(ctx: &egui::Context) -> Pam {
