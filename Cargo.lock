@@ -1595,6 +1595,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2413,6 +2415,7 @@ version = "0.2.0"
 dependencies = [
  "chrono",
  "eframe",
+ "image",
  "serde",
  "serde_json",
  "windows 0.101.0",

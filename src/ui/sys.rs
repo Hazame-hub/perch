@@ -42,15 +42,47 @@ pub fn battery() -> Option<Battery> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Media { pub title: String, pub artist: String, pub playing: bool, pub app: String }
+pub struct Media {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub app: String,
+    /// Pochette (PNG/JPEG brut), relue seulement quand le morceau change.
+    pub art: Option<Arc<Vec<u8>>>,
+    /// Position et durée en secondes, et l'instant (ms epoch) où la position était juste.
+    pub pos: f64,
+    pub dur: f64,
+    pub pos_at: i64,
+}
+
+impl Media {
+    /// Position extrapolée maintenant (les lecteurs ne la publient que de temps en temps).
+    pub fn position(&self, now_ms: i64) -> f64 {
+        let p = if self.playing { self.pos + (now_ms - self.pos_at).max(0) as f64 / 1000.0 } else { self.pos };
+        if self.dur > 0.0 { p.clamp(0.0, self.dur) } else { p.max(0.0) }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum MediaCmd { Toggle, Next, Prev }
 
-/// Lecture en cours (Spotify, navigateur, Teams…) via les contrôles multimédias de Windows, relue toutes les 2 s
+/// Lecture en cours (Spotify, navigateur, Teams…) via les contrôles multimédias de Windows, relue en continu
 /// dans un fil à part ; les commandes passent par `send`.
 #[derive(Clone, Default)]
 pub struct MediaWatch { pub now: Arc<Mutex<Option<Media>>>, tx: Option<std::sync::mpsc::Sender<MediaCmd>> }
+
+#[cfg(windows)]
+fn read_art(props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties) -> Option<Arc<Vec<u8>>> {
+    use windows::Storage::Streams::DataReader;
+    let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
+    let size = stream.Size().ok()? as u32;
+    if size == 0 || size > 8 * 1024 * 1024 { return None; }
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    reader.LoadAsync(size).ok()?.join().ok()?;
+    let mut buf = vec![0u8; size as usize];
+    reader.ReadBytes(&mut buf).ok()?;
+    Some(Arc::new(buf))
+}
 
 impl MediaWatch {
     pub fn start(repaint: impl Fn() + Send + 'static) -> MediaWatch {
@@ -63,6 +95,8 @@ impl MediaWatch {
             std::thread::spawn(move || {
                 use windows::Media::Control::{GlobalSystemMediaTransportControlsSessionManager as Mgr, GlobalSystemMediaTransportControlsSessionPlaybackStatus as St};
                 let Ok(mgr) = Mgr::RequestAsync().and_then(|op| op.join()) else { return };
+                let mut art_for = String::new();
+                let mut art: Option<Arc<Vec<u8>>> = None;
                 loop {
                     let session = mgr.GetCurrentSession().ok();
                     while let Ok(cmd) = rx.try_recv() {
@@ -76,10 +110,24 @@ impl MediaWatch {
                     }
                     let m = session.and_then(|s| {
                         let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+                        let title = props.Title().ok()?.to_string_lossy();
+                        let artist = props.Artist().map(|a| a.to_string_lossy()).unwrap_or_default();
                         let playing = s.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? == St::Playing;
                         let app = s.SourceAppUserModelId().map(|h| h.to_string_lossy()).unwrap_or_default();
                         let app = app.rsplit(['!', '\\']).next().unwrap_or("").trim_end_matches(".exe").to_string();
-                        Some(Media { title: props.Title().ok()?.to_string_lossy(), artist: props.Artist().map(|a| a.to_string_lossy()).unwrap_or_default(), playing, app })
+                        let id = format!("{title}\u{1}{artist}");
+                        if id != art_for { art_for = id; art = read_art(&props); }
+                        // TimeSpan/DateTime en 100 ns ; DateTime compte depuis 1601
+                        let (mut pos, mut dur, mut pos_at) = (0.0, 0.0, crate::now_ms());
+                        if let Ok(t) = s.GetTimelineProperties() {
+                            let p = t.Position().map(|x| x.Duration).unwrap_or(0);
+                            let e = t.EndTime().map(|x| x.Duration).unwrap_or(0);
+                            let st = t.StartTime().map(|x| x.Duration).unwrap_or(0);
+                            pos = (p - st) as f64 / 1e7;
+                            dur = (e - st) as f64 / 1e7;
+                            if let Ok(u) = t.LastUpdatedTime() { if u.UniversalTime > 0 { pos_at = (u.UniversalTime / 10_000) - 11_644_473_600_000; } }
+                        }
+                        Some(Media { title, artist, playing, app, art: art.clone(), pos, dur, pos_at })
                     }).filter(|m| !m.title.is_empty());
                     let changed = { let mut g = shared.lock().unwrap(); let c = *g != m; *g = m; c };
                     if changed { repaint(); }
@@ -88,7 +136,16 @@ impl MediaWatch {
             });
         }
         #[cfg(not(windows))]
-        let _ = repaint;
+        {
+            let _ = repaint;
+            // démo hors Windows : PERCH_DEMO_MEDIA="Titre|Artiste|pochette.png"
+            if let Ok(v) = std::env::var("PERCH_DEMO_MEDIA") {
+                let mut it = v.split('|');
+                let (t, a, f) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string(), it.next());
+                let art = f.and_then(|f| std::fs::read(f).ok()).map(Arc::new);
+                *now.lock().unwrap() = Some(Media { title: t, artist: a, playing: true, app: "Spotify".into(), art, pos: 49.0, dur: 177.0, pos_at: crate::now_ms() });
+            }
+        }
         MediaWatch { now, tx: Some(tx) }
     }
     pub fn get(&self) -> Option<Media> { self.now.lock().unwrap().clone() }
