@@ -7,6 +7,21 @@ Une pastille en haut de l'écran, façon encoche. Toutes les 20 minutes (réglab
 
 Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'extension, et les propose en choix rapides.
 
+![Survol](docs/survol.png)
+![La question](docs/question.png)
+![Notification](docs/notification.png)
+
+## Ce qu'elle fait
+
+- **Encoche vivante** : repliée, un anneau se remplit jusqu'à la prochaine question. Au survol, elle s'étire avec un
+  petit rebond (animation à ressort) et montre les détails et les commandes ; elle se rétracte quand la souris s'en va.
+  Hors de la forme, les clics passent aux fenêtres dessous.
+- **Question périodique** et **tâches prévues** (voir plus bas).
+- **Musique en cours** (Spotify, navigateur, Teams…, via les contrôles multimédias de Windows) : égaliseur animé quand
+  ça joue, titre et artiste au survol, ⏮ ⏯ ⏭.
+- **Notifications dans l'encoche** : réponse enregistrée, réponses relevées par le planner, nouveau morceau,
+  branchement/débranchement du chargeur, batterie faible (20 % et 10 %).
+
 ## Installer
 
 1. Télécharge `perch.exe` depuis la dernière [Release](../../releases/latest).
