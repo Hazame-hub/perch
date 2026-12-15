@@ -1,0 +1,115 @@
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use perch::worklog::{config::Config, plan::Plans, queue::Queue, schedule::*, server};
+
+fn tmp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("wn-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, serde_json::Value) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\n", body.len());
+    for (k, v) in headers { req += &format!("{k}: {v}\r\n"); }
+    req += "\r\n";
+    req += body;
+    s.write_all(req.as_bytes()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let code = out[9..12].parse().unwrap();
+    let json = out.split("\r\n\r\n").nth(1).map(|b| serde_json::from_str(b).unwrap()).unwrap_or_default();
+    (code, json)
+}
+
+const EXT: &[(&str, &str)] = &[("X-WLP", "1"), ("Origin", "chrome-extension://abcdefghijklmnop")];
+
+#[test]
+fn file_persiste_et_acquittement() {
+    let d = tmp("queue");
+    let q = Queue::open(d.join("queue.jsonl"));
+    let a = q.push(1_000, 1_200_000, " GEO-12 revue ").unwrap();
+    let b = q.push(1_200_000, 2_400_000, "Réunion d'équipe").unwrap();
+    assert_eq!(a.text, "GEO-12 revue");
+    assert_ne!(a.id, b.id);
+    // relu après redémarrage
+    let q2 = Queue::open(d.join("queue.jsonl"));
+    assert_eq!(q2.pending(), vec![a.clone(), b.clone()]);
+    assert_eq!(q2.ack(&[a.id.clone(), "inconnu".into()]).unwrap(), 1);
+    assert_eq!(Queue::open(d.join("queue.jsonl")).pending(), vec![b]);
+    assert_eq!(q2.recent_texts(&["geo-12 revue".into(), "Autre".into()], 5), vec!["Réunion d'équipe", "geo-12 revue", "Autre"]);
+}
+
+#[test]
+fn serveur_protocole_v1() {
+    let d = tmp("server");
+    let q = Queue::open(d.join("queue.jsonl"));
+    let e = q.push(0, 1_200_000, "GEO-1 api").unwrap();
+    let plans = Plans::open(d.join("plan.json"));
+    let srv = server::start(0, q.clone(), plans.clone(), server::Opts { extension_id: String::new(), name: "test".into() }).unwrap();
+    let p = srv.addr.port();
+
+    let (c, j) = http(p, "GET", "/wlp/v1/ping", EXT, "");
+    assert_eq!((c, j["app"].as_str(), j["version"].as_u64()), (200, Some("notch"), Some(1)));
+    let (c, j) = http(p, "GET", "/wlp/v1/entries", EXT, "");
+    assert_eq!(c, 200);
+    assert_eq!(j["entries"][0]["id"], e.id);
+    assert_eq!(j["entries"][0]["text"], "GEO-1 api");
+    let (c, j) = http(p, "POST", "/wlp/v1/ack", EXT, &format!("{{\"ids\":[\"{}\"]}}", e.id));
+    assert_eq!((c, j["removed"].as_u64()), (200, Some(1)));
+    assert!(q.pending().is_empty());
+    assert_eq!(http(p, "POST", "/wlp/v1/ack", EXT, "pas du json").0, 400);
+    assert_eq!(http(p, "GET", "/autre", EXT, "").0, 404);
+    let body = r#"{"days":[{"date":"2026-12-16","tasks":[{"key":"GEO-1","summary":"API","sec":7200},{"key":"@CLASSER-1","summary":"Mails","done":true}]}]}"#;
+    assert_eq!(http(p, "POST", "/wlp/v1/plan", EXT, body), (200, serde_json::json!({ "days": 1 })));
+    let t = Plans::open(d.join("plan.json")).tasks("2026-12-16");
+    assert_eq!((t.len(), t[0].sec, t[1].done), (2, Some(7200), true));
+    assert!(plans.tasks("2026-12-17").is_empty());
+}
+
+#[test]
+fn serveur_refuse_les_pages_web() {
+    let d = tmp("deny");
+    let q = Queue::open(d.join("queue.jsonl"));
+    q.push(0, 1_200_000, "secret").unwrap();
+    let srv = server::start(0, q.clone(), Plans::open(d.join("plan.json")), server::Opts { extension_id: "abcdefghijklmnop".into(), name: "t".into() }).unwrap();
+    let p = srv.addr.port();
+    assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("Origin", "chrome-extension://abcdefghijklmnop")], "").0, 403); // sans X-WLP
+    assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1"), ("Origin", "https://evil.example")], "").0, 403);
+    assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1"), ("Origin", "chrome-extension://autreextension")], "").0, 403);
+    assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1")], "").0, 403);
+    assert_eq!(http(p, "OPTIONS", "/wlp/v1/ack", &[("Origin", "https://evil.example")], "").0, 403);
+    assert_eq!(http(p, "GET", "/wlp/v1/entries", EXT, "").0, 200);
+    assert_eq!(q.pending().len(), 1);
+}
+
+#[test]
+fn planification() {
+    let m = 60_000;
+    let ctx = |now: i64, idle: i64, in_hours: bool| Ctx { now, idle_ms: idle, interval_ms: 20 * m, idle_reset_ms: 15 * m, in_hours };
+    let mut s = Schedule::new(0);
+    assert_eq!(s.tick(&ctx(10 * m, 0, true)), Action::Wait);
+    assert_eq!(s.tick(&ctx(20 * m, 0, true)), Action::Ask { since: 0 });
+    assert_eq!(s.tick(&ctx(5 * m, 0, false)), Action::Reset { from: 5 * m });          // hors plage horaire
+    // parti 30 min après 18 min de travail : on demande pour les 18 min, fin au dernier geste
+    let c = ctx(48 * m, 30 * m, true);
+    assert_eq!(s.tick(&c), Action::Ask { since: 0 });
+    assert_eq!(s.period_end(&c), 18 * m);
+    // parti après 5 min seulement : on repart sans demander
+    assert_eq!(s.tick(&ctx(40 * m, 35 * m, true)), Action::Reset { from: 40 * m });
+    s.paused_until = 100 * m;
+    assert_eq!(s.tick(&ctx(50 * m, 0, true)), Action::Reset { from: 50 * m });
+    s.paused_until = 0; s.asking = true;
+    assert_eq!(s.tick(&ctx(50 * m, 0, true)), Action::Wait);
+}
+
+#[test]
+fn config_bornee() {
+    let d = tmp("cfg");
+    let p = d.join("config.json");
+    assert_eq!(Config::load_or_create(&p), Config::default());
+    std::fs::write(&p, r#"{"interval_min":1,"port":80,"day_start_h":30,"day_end_h":18}"#).unwrap();
+    let c = Config::load_or_create(&p);
+    assert_eq!((c.interval_min, c.port, c.day_start_h, c.day_end_h), (5, 47821, 17, 18));
+}

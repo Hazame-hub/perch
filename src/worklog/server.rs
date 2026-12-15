@@ -1,0 +1,101 @@
+//! Serveur HTTP minimal sur 127.0.0.1 (std uniquement). Jamais d'en-tête CORS : une page web ne peut pas lire
+//! les réponses, et l'en-tête X-WLP obligatoire force un pré-vol qu'on refuse, donc une page ne peut rien appeler.
+use super::plan::{Day, Plans};
+use super::queue::Queue;
+use serde_json::json;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::time::Duration;
+
+pub struct Server { pub addr: SocketAddr }
+
+#[derive(Clone)]
+pub struct Opts { pub extension_id: String, pub name: String }
+
+/// Lie 127.0.0.1:port (0 = port libre, pour les tests) et sert dans un fil dédié.
+pub fn start(port: u16, queue: Queue, plans: Plans, opts: Opts) -> std::io::Result<Server> {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let addr = l.local_addr()?;
+    std::thread::Builder::new().name("wlp-server".into()).spawn(move || {
+        for s in l.incoming().flatten() {
+            let (q, p, o) = (queue.clone(), plans.clone(), opts.clone());
+            let _ = std::thread::spawn(move || { let _ = handle(s, &q, &p, &o); });
+        }
+    })?;
+    Ok(Server { addr })
+}
+
+struct Req { method: String, path: String, headers: Vec<(String, String)>, body: Vec<u8> }
+impl Req {
+    fn header(&self, k: &str) -> Option<&str> { self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str()) }
+}
+
+fn read_req(s: &TcpStream) -> std::io::Result<Req> {
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut r = BufReader::new(s.try_clone()?);
+    let mut line = String::new();
+    r.read_line(&mut line)?;
+    let mut it = line.split_whitespace();
+    let (method, path) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("").to_string());
+    let mut headers = Vec::new();
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h)? == 0 || h.trim().is_empty() { break; }
+        if headers.len() > 64 { break; }
+        if let Some((k, v)) = h.split_once(':') { headers.push((k.trim().to_string(), v.trim().to_string())); }
+    }
+    let len: usize = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+    let mut body = vec![0; len.min(64 * 1024)];
+    r.read_exact(&mut body)?;
+    Ok(Req { method, path, headers, body })
+}
+
+fn send(mut s: &TcpStream, code: u16, body: serde_json::Value) -> std::io::Result<()> {
+    let b = body.to_string();
+    let reason = match code { 200 => "OK", 400 => "Bad Request", 403 => "Forbidden", _ => "Not Found" };
+    write!(s, "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{b}", b.len())?;
+    s.flush()
+}
+
+/// Origine admise : l'extension (id exact si configuré, sinon toute extension Chrome/Edge).
+pub fn origin_ok(origin: Option<&str>, extension_id: &str) -> bool {
+    match origin {
+        Some(o) if extension_id.is_empty() => o.starts_with("chrome-extension://"),
+        Some(o) => o == format!("chrome-extension://{extension_id}"),
+        None => false,
+    }
+}
+
+fn handle(s: TcpStream, q: &Queue, p: &Plans, o: &Opts) -> std::io::Result<()> {
+    let r = read_req(&s)?;
+    // Défense contre le « DNS rebinding » : seul l'hôte local est accepté.
+    let host_ok = r.header("host").map(|h| h.starts_with("127.0.0.1:") || h.starts_with("localhost:")).unwrap_or(false);
+    if !host_ok || r.header("x-wlp") != Some("1") || !origin_ok(r.header("origin"), &o.extension_id) {
+        return send(&s, 403, json!({ "error": "refusé" }));
+    }
+    match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/wlp/v1/ping") => send(&s, 200, json!({ "app": "notch", "version": super::PROTOCOL_VERSION, "name": o.name })),
+        ("GET", "/wlp/v1/entries") => send(&s, 200, json!({ "entries": q.pending() })),
+        ("POST", "/wlp/v1/ack") => {
+            let ids: Vec<String> = match serde_json::from_slice::<serde_json::Value>(&r.body).ok().and_then(|v| serde_json::from_value(v["ids"].clone()).ok()) {
+                Some(v) => v,
+                None => return send(&s, 400, json!({ "error": "ids attendus" })),
+            };
+            match q.ack(&ids) {
+                Ok(n) => send(&s, 200, json!({ "removed": n })),
+                Err(e) => send(&s, 400, json!({ "error": e.to_string() })),
+            }
+        }
+        ("POST", "/wlp/v1/plan") => {
+            let days: Vec<Day> = match serde_json::from_slice::<serde_json::Value>(&r.body).ok().and_then(|v| serde_json::from_value(v["days"].clone()).ok()) {
+                Some(v) => v,
+                None => return send(&s, 400, json!({ "error": "days attendus" })),
+            };
+            match p.put(days) {
+                Ok(n) => send(&s, 200, json!({ "days": n })),
+                Err(e) => send(&s, 400, json!({ "error": e.to_string() })),
+            }
+        }
+        _ => send(&s, 404, json!({ "error": "inconnu" })),
+    }
+}

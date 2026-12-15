@@ -1,0 +1,67 @@
+# Perch (Windows Notch)
+
+Une pastille en haut de l'écran, façon encoche. Toutes les 20 minutes (réglable), elle s'ouvre et demande
+**« sur quoi as-tu travaillé ? »**. Les réponses sont gardées en local puis relevées par l'extension
+**Worklog Planner**, qui en fait des saisies locales. En fin de journée, tu vérifies et tu cliques sur
+« Appliquer » dans l'extension : rien n'est envoyé à Jira avant.
+
+Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'extension, et les propose en choix rapides.
+
+![La question](docs/question.png)
+
+## Installer
+
+1. Télécharge `perch.exe` depuis la dernière [Release](../../releases/latest).
+   Le fichier n'est pas signé : Windows SmartScreen peut afficher « Windows a protégé votre ordinateur » → *Informations
+   complémentaires* → *Exécuter quand même*.
+2. Lance-le. La pastille apparaît en haut au centre de l'écran.
+3. Pour qu'il démarre avec Windows : `Win + R` → `shell:startup` → colle un raccourci vers `perch.exe`.
+4. Dans le Worklog Planner : bouton **○ Notch** → *Activer* → *Tester*.
+
+## Utiliser
+
+- **Répondre** : tape une clé Jira et un mot (`GEO-412 mapping des statuts`), ou du texte libre (`Réunion d'équipe`), puis Entrée.
+  - une clé Jira va sur ce ticket ;
+  - un texte libre va dans un bac « à classer » de l'extension ; une fois classé, la même réponse ira directement au bon ticket.
+- **Même chose** reprend la réponse précédente ; **Ignorer** (Échap) ne saisit rien pour la période.
+- **⏸** met en pause une heure, **✎** répond tout de suite, **☰** montre les tâches prévues du jour.
+- Absent plus de 15 min (pas de clavier ni de souris) : la période s'arrête à ton dernier geste.
+
+## Réglages
+
+`%LOCALAPPDATA%\Perch\config.json` (créé au premier lancement, relu au démarrage) :
+
+| clé | défaut | rôle |
+|---|---|---|
+| `interval_min` | 20 | minutes entre deux questions (5 à 240) |
+| `port` | 47821 | port local, à reporter dans l'extension s'il change |
+| `extension_id` | `""` | id de l'extension (chrome://extensions) ; vide = toute extension Chrome/Edge |
+| `idle_reset_min` | 15 | inactivité qui clôt la période |
+| `day_start_h` / `day_end_h` | 7 / 20 | plage horaire des questions |
+
+Les réponses non encore relevées sont dans `queue.jsonl`, les tâches prévues dans `plan.json`, au même endroit.
+
+## Sécurité
+
+- Écoute uniquement sur `127.0.0.1` : invisible depuis le réseau.
+- N'accepte que les requêtes de l'extension (en-tête `X-WLP` + origine `chrome-extension://`, id exact si configuré)
+  et refuse tout autre hôte (protection contre le DNS rebinding). Aucune en-tête CORS : une page web ne peut rien lire.
+- Ne contacte jamais Jira, ne lit ni ne stocke aucun jeton ni cookie.
+
+## Protocole (v1)
+
+| requête | corps | réponse |
+|---|---|---|
+| `GET /wlp/v1/ping` | | `{"app":"notch","version":1,"name":"Perch"}` |
+| `GET /wlp/v1/entries` | | `{"entries":[{"id","start","end","text"}]}` (ms epoch) |
+| `POST /wlp/v1/ack` | `{"ids":[…]}` | `{"removed":n}` |
+| `POST /wlp/v1/plan` | `{"days":[{"date":"YYYY-MM-DD","tasks":[{"key","summary","sec"?,"note"?,"done"?}]}]}` | `{"days":n}` |
+
+## Développer
+
+```
+cargo test
+cargo run
+```
+Une Release est construite par GitHub Actions à chaque tag `vX.Y.Z` (`git tag v0.1.1 && git push --tags`).
+Le code est en deux parties : `src/worklog/` (file, planification, serveur, sans interface, testé) et `src/main.rs` (interface egui).
