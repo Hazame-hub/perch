@@ -7,6 +7,32 @@ Une pastille en haut de l'écran, façon encoche. Toutes les 20 minutes (réglab
 
 Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'extension, et les propose en choix rapides.
 
+![Survol](docs/survol.png)
+![Minuteur et réunion](docs/minuteur.png)
+![Musique](docs/musique.png)
+![Réunion](docs/reunion.png)
+![La question](docs/question.png)
+![Tâches du jour](docs/taches.png)
+
+## Ce qu'elle fait
+
+- **Encoche vivante** : noir profond, grands arrondis et « oreilles » qui la raccordent au haut de l'écran. repliée, un anneau se remplit jusqu'à la prochaine question. Au survol, elle s'étire avec un
+  petit rebond (animation à ressort) et montre les détails et les commandes ; elle se rétracte quand la souris s'en va.
+  Hors de la forme, les clics passent aux fenêtres dessous.
+- **Question périodique** et **tâches prévues** (voir plus bas).
+- **Tâche en cours** : définie par ta dernière réponse ou d'un clic sur une tâche prévue (☰). Elle est proposée d'office à la
+  question suivante : Entrée suffit si tu n'as pas changé de sujet.
+- **Minuteur** : ▶ (libre), 25 ou 50 min sur la tâche en cours. L'encoche repliée affiche la tâche et le chrono ; à l'arrêt (■),
+  la session part telle quelle dans la file du planner, et la question périodique, suspendue pendant ce temps, repart de là.
+  Rappel de pause quand l'objectif est atteint.
+- **Réunions** : envoyées par le planner depuis ton agenda (Outlook ou .ics). Compte à rebours dans l'encoche 15 min avant,
+  rappel 5 min avant, carte « C'est l'heure » avec **Rejoindre** (lien Teams/Zoom/Meet si l'agenda le fournit). La réunion est
+  proposée en choix rapide à la question qui la couvre.
+- **Musique en cours** (Spotify, navigateur, Teams…, via les contrôles multimédias de Windows) : égaliseur animé quand
+  ça joue ; au survol pochette, titre, artiste, position du morceau et ⏮ ⏯ ⏭.
+- **Notifications dans l'encoche** : réponse enregistrée, réponses relevées par le planner, nouveau morceau,
+  branchement/débranchement du chargeur, batterie faible (20 % et 10 %).
+
 ## Installer
 
 1. Télécharge `perch.exe` depuis la dernière [Release](../../releases/latest).
@@ -53,7 +79,7 @@ Les réponses non encore relevées sont dans `queue.jsonl`, les tâches prévues
 | `GET /wlp/v1/ping` | | `{"app":"notch","version":1,"name":"Perch"}` |
 | `GET /wlp/v1/entries` | | `{"entries":[{"id","start","end","text"}]}` (ms epoch) |
 | `POST /wlp/v1/ack` | `{"ids":[…]}` | `{"removed":n}` |
-| `POST /wlp/v1/plan` | `{"days":[{"date":"YYYY-MM-DD","tasks":[{"key","summary","sec"?,"note"?,"done"?}]}]}` | `{"days":n}` |
+| `POST /wlp/v1/plan` | `{"days":[{"date":"YYYY-MM-DD","tasks":[{"key","summary","sec"?,"note"?,"done"?}]}], "meetings"?:[{"start","end","title","join"?}]}` | `{"days":n,"meetings":m}` |
 
 ## Développer
 
