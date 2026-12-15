@@ -15,11 +15,13 @@ pub struct Config {
     /// Plage horaire où l'on pose la question (heures locales, fin exclue).
     pub day_start_h: u32,
     pub day_end_h: u32,
+    /// Afficher le lecteur de musique (seulement quand quelque chose joue). false = jamais.
+    pub music: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20 }
+        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true }
     }
 }
 

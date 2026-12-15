@@ -5,6 +5,7 @@
 //! que le Worklog Planner relève sur 127.0.0.1. Aucun accès à Jira, aucun jeton.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod region;
 mod ui;
 
 use chrono::{Local, TimeZone, Timelike};
@@ -80,6 +81,15 @@ struct App {
     hover_since: Option<Instant>,
     left_at: Option<Instant>,
     passthrough: Option<bool>,
+    /// Vue précédente et moment du changement : les clics sont ignorés juste après une ouverture.
+    shown: (View, Instant),
+    /// Dernier moment où un média jouait vraiment.
+    played_at: Option<Instant>,
+    /// Le champ de la question doit prendre le focus (une seule fois par question).
+    want_focus: bool,
+    was_inside: bool,
+    region: Vec<(i32, i32)>,
+    hwnd: Option<isize>,
     placed: Option<Vec2>,
     media: MediaWatch,
     last_media: Option<Media>,
@@ -123,7 +133,7 @@ impl App {
         let last_pending = queue.pending().len();
         Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: View::Collapsed, ask_end: 0, text: String::new(), last_answer: String::new(),
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
-               hover_since: None, left_at: None, passthrough: None, placed: None, media, last_media: None, art: None, battery: None,
+               hover_since: None, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
                battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None }
     }
 
@@ -136,7 +146,7 @@ impl App {
         self.toast = Some(Toast { text: text.into(), color, until: Instant::now() + Duration::from_secs_f32(secs) });
     }
     fn open_ask(&mut self, end: i64) {
-        self.ask_end = end; self.sched.asking = true; self.view = View::Ask;
+        self.ask_end = end; self.sched.asking = true; self.view = View::Ask; self.want_focus = true;
         // la tâche en cours est proposée d'office : Entrée suffit si rien n'a changé
         self.text = self.focus.current.clone().unwrap_or_default();
     }
@@ -156,6 +166,13 @@ impl App {
             None => self.toast("Moins d'une minute : rien d'enregistré", SUB, 2.0),
         }
         self.sched.since = now;
+    }
+    /// Le média à montrer : seulement s'il joue, ou s'il a été mis en pause il y a moins de 2 min.
+    /// Un onglet ou une appli qui a juste « une session média » ouverte n'affiche rien.
+    fn music(&self) -> Option<Media> {
+        if !self.cfg.music { return None; }
+        let recent = self.played_at.is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+        self.media.get().filter(|m| m.playing || recent)
     }
     fn next_at(&self) -> i64 { self.sched.since + self.cfg.interval_min as i64 * 60_000 }
     fn frac(&self) -> f32 { ((now_ms() - self.sched.since) as f32 / (self.cfg.interval_min as f32 * 60_000.0)).clamp(0.0, 1.0) }
@@ -210,12 +227,7 @@ impl App {
             self.battery = Some(b);
         }
         let m = self.media.get();
-        if let Some(cur) = &m {
-            if cur.playing && self.last_media.as_ref().map(|p| p.title != cur.title).unwrap_or(true) && self.view == View::Collapsed {
-                let t = if cur.artist.is_empty() { cur.title.clone() } else { format!("{} · {}", cur.title, cur.artist) };
-                self.toast(t, PINK, 2.5);
-            }
-        }
+        if m.as_ref().is_some_and(|m| m.playing) { self.played_at = Some(Instant::now()); }
         self.last_media = m;
         if self.toast.as_ref().is_some_and(|t| Instant::now() > t.until) { self.toast = None; }
     }
@@ -245,7 +257,7 @@ impl App {
     fn task_label(t: &Task) -> String { if t.key.starts_with('@') { t.summary.clone() } else { format!("{} {}", t.key, t.summary) } }
 
     fn target(&self, ctx: &egui::Context) -> Vec2 {
-        let media = self.media.get().is_some();
+        let media = self.music().is_some();
         match self.view {
             View::Ask => vec2(580.0, 178.0),
             View::Tasks => vec2(480.0, 84.0 + 30.0 * self.planned().len().clamp(1, 7) as f32),
@@ -280,8 +292,10 @@ impl App {
 
 /// Forme de l'encoche : bloc noir collé au haut de l'écran, grands arrondis en bas, et deux « oreilles » concaves
 /// qui le raccordent au bord, comme s'il sortait de l'écran.
+fn notch_radius(r: Rect) -> f32 { (r.height() * 0.42).min(30.0).floor() }
+
 fn paint_notch(p: &egui::Painter, r: Rect) {
-    let rad = (r.height() * 0.42).min(30.0) as u8;
+    let rad = notch_radius(r) as u8;
     p.rect_filled(r, CornerRadius { nw: 0, ne: 0, sw: rad, se: rad }, BG);
     let e = EAR.min(r.height() * 0.5);
     for (x, d) in [(r.left(), -1.0f32), (r.right(), 1.0)] {
@@ -348,10 +362,14 @@ fn pill(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Re
 }
 
 impl eframe::App for App {
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        // Windows : fenêtre opaque découpée (pas de transparence, qui peut s'afficher en blanc selon la carte graphique)
+        if cfg!(windows) { BG.to_normalized_gamma_f32() } else { [0.0, 0.0, 0.0, 0.0] }
+    }
 
-    fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
+        if cfg!(windows) && self.hwnd.is_none() { self.hwnd = region::hwnd(frame); }
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
         self.tick();
@@ -373,19 +391,39 @@ impl eframe::App for App {
             Some(((x, y), outer)) => hit.contains(pos2(x / ppp - outer.min.x, y / ppp - outer.min.y)),
             None => ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| hit.contains(p)),
         };
-        // hors de la forme, les clics passent aux fenêtres dessous (seulement si l'on voit le curseur global, sous Windows)
-        let pass = global.is_some() && !inside && !matches!(self.view, View::Ask);
-        if self.passthrough != Some(pass) { self.passthrough = Some(pass); ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(pass)); }
+        // Windows : la fenêtre est découpée à la forme de l'encoche (région), donc hors de la forme
+        // il n'y a rien : ni fond blanc, ni clic intercepté. Ailleurs : transparence + clics traversants.
+        if cfg!(windows) {
+            if let Some(h) = &self.hwnd { self.region = region::apply(*h, shape, EAR, notch_radius(shape), ppp, std::mem::take(&mut self.region)); }
+        } else {
+            let pass = global.is_some() && !inside && !matches!(self.view, View::Ask);
+            if self.passthrough != Some(pass) { self.passthrough = Some(pass); ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(pass)); }
+        }
+        // la question ne prend le clavier que quand on vient sur l'encoche
+        if inside && !self.was_inside && self.view == View::Ask { ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
+        self.was_inside = inside;
+        // clic droit sur l'encoche : quitter Perch
+        if inside && ctx.input(|i| i.pointer.secondary_clicked()) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
         if inside {
             self.left_at = None;
             let since = *self.hover_since.get_or_insert_with(Instant::now);
-            if self.view == View::Collapsed && since.elapsed() > Duration::from_millis(100) { self.view = View::Peek; }
+            // survol volontaire seulement : un passage de souris vers les onglets du navigateur n'ouvre rien
+            if self.view == View::Collapsed && since.elapsed() > Duration::from_millis(280) { self.view = View::Peek; }
+            else if self.view == View::Collapsed { ctx.request_repaint_after(Duration::from_millis(50)); }
         } else {
             self.hover_since = None;
             if self.view == View::Peek {
                 let l = *self.left_at.get_or_insert_with(Instant::now);
                 if l.elapsed() > Duration::from_millis(400) { self.view = View::Collapsed; self.left_at = None; }
+                else { ctx.request_repaint_after(Duration::from_millis(50)); }
             }
+        }
+        if self.shown.0 != self.view { self.shown = (self.view, Instant::now()); }
+        // juste après l'ouverture, les clics sont ignorés : un clic destiné à la fenêtre dessous
+        // ne doit jamais tomber sur ⏯ ou sur un bouton qui vient d'apparaître sous le curseur
+        if self.shown.1.elapsed() < Duration::from_millis(500) {
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::PointerButton { .. })));
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
 
         paint_notch(root.painter(), shape);
@@ -407,7 +445,7 @@ impl eframe::App for App {
             }
         }
 
-        let playing = self.media.get().is_some_and(|m| m.playing) || self.focus.run.is_some();
+        let playing = self.music().is_some_and(|m| m.playing) || self.focus.run.is_some();
         if moving || settle < 1.0 { ctx.request_repaint(); }
         else if playing && self.view != View::Ask { ctx.request_repaint_after(Duration::from_millis(60)); }
         else { ctx.request_repaint_after(Duration::from_millis(500)); }
@@ -448,7 +486,7 @@ impl App {
             });
             return;
         }
-        let media = self.media.get();
+        let media = self.music().filter(|m| m.playing);
         let art = media.as_ref().and_then(|m| self.art_texture(ui.ctx(), m));
         let frac = self.frac();
         let paused = self.paused();
@@ -568,7 +606,7 @@ impl App {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
         ui.painter().rect_filled(r, 0, Color32::from_rgb(26, 26, 30));
         ui.add_space(6.0);
-        if let Some(m) = self.media.get() { self.media_block(ui, &m); }
+        if let Some(m) = self.music() { self.media_block(ui, &m); }
         self.worklog_block(ui, true);
         ui.add_space(4.0);
         let w = ui.available_width();
@@ -651,7 +689,8 @@ impl App {
         ui.add_space(6.0);
         let r = ui.add(egui::TextEdit::singleline(&mut self.text).hint_text(RichText::new("ABC-123 revue de la MR, ou texte libre").color(FAINT))
             .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
-        if !r.has_focus() { r.request_focus(); ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus); }
+        // le champ prend le focus une fois ; la fenêtre ne vole pas le clavier : elle le prend quand on survole l'encoche
+        if self.want_focus { r.request_focus(); self.want_focus = false; }
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
@@ -724,6 +763,7 @@ impl App {
 }
 
 fn main() -> eframe::Result {
+    if !region::first_instance() { return Ok(()); }
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
     let cfg = Config::load_or_create(&dir.join("config.json"));
@@ -734,7 +774,7 @@ fn main() -> eframe::Result {
         Err(e) => format!("port {} indisponible : {e}", cfg.port),
     };
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Perch").with_decorations(false).with_transparent(true).with_has_shadow(false)
+        viewport: egui::ViewportBuilder::default().with_title("Perch").with_decorations(false).with_transparent(!cfg!(windows)).with_has_shadow(false)
             .with_always_on_top().with_taskbar(false).with_resizable(false).with_inner_size(WIN).with_position(pos2(400.0, 0.0)),
         ..Default::default()
     };
