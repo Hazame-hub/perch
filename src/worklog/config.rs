@@ -23,6 +23,10 @@ pub struct Config {
     pub hotkey: String,
     /// Ouvrir la grande question tout de suite (false : un petit rappel discret dans l'encoche, la question s'ouvre au survol).
     pub ask_popup: bool,
+    /// Lire le titre de VS Code / code-server / Remote-SSH (dossier, branche → ticket). Rien d'autre n'est lu.
+    pub ide: bool,
+    /// Proposer de lancer le mode travail quand on code depuis quelques minutes sans l'avoir lancé.
+    pub ide_nudge: bool,
     /// Se cacher (et différer la question) quand une appli est en plein écran ou en présentation.
     pub hide_fullscreen: bool,
     /// Appels : voyant micro/caméra, la question attend la fin de l'appel puis propose d'en saisir la durée.
@@ -82,7 +86,7 @@ pub struct Place { pub name: String, pub lat: f64, pub lon: f64 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), ask_popup: false,
+        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), ask_popup: false, ide: true, ide_nudge: true,
                hide_fullscreen: true, calls: true, hud: true, gestures: true, notifications: true, bluetooth: true, stats: true,
                screen: "primary".into(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
                theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,

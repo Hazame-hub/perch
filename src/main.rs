@@ -788,6 +788,15 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis(80));
             return;
         }
+        if self.m.nudge.is_some() && !self.working && let Some((_, task)) = self.code_hint() {
+            ui.horizontal_centered(|ui| {
+                let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+                ui.painter().circle_filled(d.center(), 4.0, pal().accent.gamma_multiply(0.8));
+                ui.label(RichText::new(short(&task, 24)).font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new("Commencer ?").font(bold(12.5)).color(pal().accent)); });
+            });
+            return;
+        }
         if let Some(r) = self.focus.run.clone() {
             let el = self.focus.elapsed_ms(now_ms()) as f64 / 1000.0;
             ui.horizontal_centered(|ui| {
@@ -843,17 +852,28 @@ impl App {
     fn worklog_block(&mut self, ui: &mut egui::Ui, compact: bool) {
         let big = if compact { 15.0 } else { 16.0 };
         if !self.working {
+            let hint = self.code_hint();
             ui.horizontal(|ui| {
                 ring(ui, if compact { 22.0 } else { 34.0 }, 0.0, FAINT);
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new("Pas en train de travailler").font(bold(big)));
-                    ui.label(RichText::new("Aucune question tant que tu n'as pas commencé").font(reg(12.5)).color(SUB));
+                    match &hint {
+                        Some((place, task)) => { ui.label(RichText::new(format!("{place} · {}", short(task, 34))).font(reg(12.5)).color(SUB)); }
+                        None => { ui.label(RichText::new("Aucune question tant que tu n'as pas commencé").font(reg(12.5)).color(SUB)); }
+                    }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if pill(ui, "▶  Commencer", true, true).on_hover_text(format!("Choisis ta tâche ; ensuite une question toutes les {} min", self.cfg.interval_min)).clicked() {
-                        self.ask_task(more::After::Work);
+                    let tip = format!("ensuite une question toutes les {} min", self.cfg.interval_min);
+                    match &hint {
+                        // ce qu'on code : un clic suffit ; « … » pour une autre tâche
+                        Some((_, task)) => {
+                            let k = task.split_whitespace().next().filter(|k| perch::worklog::plan::is_key(k)).unwrap_or_else(|| task.split(" · ").next().unwrap_or(task));
+                            if pill(ui, &format!("▶  Commencer sur {}", short(k, 18)), true, true).on_hover_text(format!("Tâche : {task} ; {tip}")).clicked() { self.start_on_code(); }
+                            if icons::button(ui, Icon::Edit, 15.0, "Une autre tâche…").clicked() { self.ask_task(more::After::Work); }
+                        }
+                        None => if pill(ui, "▶  Commencer", true, true).on_hover_text(format!("Choisis ta tâche ; {tip}")).clicked() { self.ask_task(more::After::Work); },
                     }
                 });
             });

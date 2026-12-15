@@ -11,6 +11,7 @@
 pub mod call;
 pub mod config;
 pub mod focus;
+pub mod ide;
 pub mod journal;
 pub mod launcher;
 pub mod notes;

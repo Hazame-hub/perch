@@ -1,7 +1,7 @@
 //! Réglages dans l'encoche (palette, options), ticket détecté, bilan du jour, VPN, musique en pause pendant les appels,
 //! concentration au calme, Pomodoro, rappels, captures sur l'étagère, carillon, animation de charge.
 use super::*;
-use perch::worklog::{journal::{self, Journal}, plan, pomodoro::{self, Pomodoro}, reminder::{self, Reminders}};
+use perch::worklog::{ide::{self, Ide}, journal::{self, Journal}, plan, pomodoro::{self, Pomodoro}, reminder::{self, Reminders}};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -41,6 +41,13 @@ pub(crate) struct More {
     pub measured: Option<(View, f32)>,
     /// Fin de phase du Pomodoro en attente de réponse.
     pub pomo_end: Option<(design::PomoEnd, Instant)>,
+    /// Dernier VS Code / code-server vu au premier plan, avec la clé tirée de sa branche, et quand.
+    pub ide: Option<(Ide, Option<String>, i64)>,
+    /// Temps passé dans l'éditeur sans mode travail (pour la proposition « Commencer ? »).
+    code_ms: i64,
+    /// Proposition affichée : quand elle est apparue.
+    pub nudge: Option<i64>,
+    nudge_at: i64,
 }
 
 /// Ce qui démarre quand la tâche est choisie.
@@ -78,6 +85,10 @@ impl More {
             tab_swipe: 0.0,
             measured: None,
             pomo_end: None,
+            ide: None,
+            code_ms: 0,
+            nudge: None,
+            nudge_at: 0,
         }
     }
 }
@@ -110,10 +121,19 @@ impl App {
             self.m.title_at = Instant::now();
             if let Some(t) = winx::foreground_title().filter(|t| !t.starts_with("Perch")) {
                 let projects: Vec<String> = self.plans.tickets().iter().filter_map(|t| t.key.rsplit_once('-').map(|(p, _)| p.to_string())).collect::<HashSet<_>>().into_iter().collect();
-                if let Some(k) = plan::find_keys(&t, &projects).into_iter().next() {
+                // VS Code / code-server : la branche donne le ticket (feature/ABC-123-…), sinon une clé dans le titre
+                let editor = if self.cfg.ide { ide::parse(&t) } else { None };
+                let from_branch = editor.as_ref().and_then(|i| i.branch.as_deref()).and_then(|b| ide::branch_key(b, &projects));
+                let key = from_branch.clone().or_else(|| plan::find_keys(&t, &projects).into_iter().next());
+                if let Some(k) = key {
                     match self.m.seen.iter_mut().find(|s| s.0 == k) { Some(s) => { s.1 += dt.min(5_000); s.2 = now; } None => self.m.seen.push((k, dt.min(5_000), now)) }
                 }
+                if let Some(i) = editor {
+                    if !self.working { self.m.code_ms += dt.min(5_000); }
+                    self.m.ide = Some((i, from_branch, now));
+                }
             }
+            self.ide_nudge(now);
             self.m.seen.retain(|s| now - s.2 < 8 * 3_600_000);
             ctx.request_repaint_after(Duration::from_secs(2));
         }
@@ -208,6 +228,30 @@ impl App {
         v.sort_by(|x, y| y.1.cmp(&x.1));
         v.truncate(3);
         v
+    }
+    /// Proposition « Tu codes · Commencer ? » : après 3 min dans l'éditeur sans mode travail, aux heures de travail,
+    /// au plus une fois toutes les 2 h ; elle disparaît seule au bout de 20 min.
+    fn ide_nudge(&mut self, now: i64) {
+        let recent = self.m.ide.as_ref().is_some_and(|i| now - i.2 < 10 * 60_000);
+        if self.working || !recent { self.m.code_ms = 0; }
+        if self.working || self.m.nudge.is_some_and(|t| now - t > 20 * 60_000) { self.m.nudge = None; }
+        if !self.working && self.cfg.ide && self.cfg.ide_nudge && self.m.nudge.is_none() && self.m.code_ms >= 3 * 60_000
+            && now - self.m.nudge_at > 2 * 3_600_000 && self.sctx().in_hours && self.code_hint().is_some() {
+            self.m.nudge = Some(now); self.m.nudge_at = now; self.m.code_ms = 0;
+        }
+    }
+    /// Ce qu'on code en ce moment (vu dans les 15 dernières min) : (où, tâche proposée).
+    pub(crate) fn code_hint(&self) -> Option<(String, String)> {
+        let (i, key, at) = self.m.ide.as_ref()?;
+        if now_ms() - at > 15 * 60_000 { return None; }
+        let task = key.as_ref().map(|k| self.key_label(k)).or_else(|| i.label())?;
+        Some((i.place(), task))
+    }
+    /// Démarre le mode travail sur la tâche vue dans l'éditeur.
+    pub(crate) fn start_on_code(&mut self) {
+        if let Some((_, t)) = self.code_hint() { self.focus.set_current(&t); }
+        self.m.nudge = None;
+        self.set_working(true);
     }
     /// « ABC-12 Titre du ticket » si le ticket est connu, sinon la clé seule.
     pub(crate) fn key_label(&self, k: &str) -> String {
@@ -373,7 +417,7 @@ impl App {
         });
         ui.add_space(8.0);
         ui.label(RichText::new("Options").font(bold(12.5)).color(SUB));
-        let toggles: [(&str, fn(&mut Config) -> &mut bool); 10] = [
+        let toggles: [(&str, fn(&mut Config) -> &mut bool); 12] = [
             ("Carillon avec le réveil", |c| &mut c.alarm_sound),
             ("Musique en pause pendant les appels", |c| &mut c.pause_music_in_calls),
             ("Proposer le ticket vu dans la fenêtre active", |c| &mut c.detect_ticket),
@@ -384,6 +428,8 @@ impl App {
             ("Animation de charge", |c| &mut c.charge_animation),
             ("Se cacher en plein écran", |c| &mut c.hide_fullscreen),
             ("Ouvrir la question tout de suite", |c| &mut c.ask_popup),
+            ("Lire VS Code / code-server (dossier, branche)", |c| &mut c.ide),
+            ("Proposer de commencer quand je code", |c| &mut c.ide_nudge),
         ];
         egui::Grid::new("reglages").num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
             for (i, (label, f)) in toggles.iter().enumerate() {
@@ -477,6 +523,7 @@ impl App {
         let q = self.m.task_text.trim().to_string();
         if q.is_empty() {
             for (k, m) in self.detected(now_ms() - 2 * 3_600_000) { rows.push((self.key_label(&k), format!("vu {m} min"))); }
+            if let Some((place, t)) = self.code_hint() && !rows.iter().any(|r| r.0 == t) { rows.insert(0, (t, place)); }
             for t in self.planned().iter().filter(|t| !t.done) { rows.push((App::task_label(t), "prévue".into())); }
         }
         for t in self.plans.suggest(&q, 6) { let l = format!("{} {}", t.key, t.summary); if !rows.iter().any(|r| r.0 == l) { rows.push((l, String::new())); } }
@@ -524,7 +571,7 @@ impl App {
     }
     pub(crate) fn new_task_h(&self) -> f32 {
         let q = self.m.task_text.trim();
-        let n = if q.is_empty() { (self.detected(now_ms() - 2 * 3_600_000).len() + self.planned().iter().filter(|t| !t.done).count() + self.plans.suggest("", 6).len()).min(6) }
+        let n = if q.is_empty() { (self.detected(now_ms() - 2 * 3_600_000).len() + 1 + self.planned().iter().filter(|t| !t.done).count() + self.plans.suggest("", 6).len()).min(6) }
                 else { self.plans.suggest(q, 6).len() };
         150.0 + 28.0 * n as f32
     }
