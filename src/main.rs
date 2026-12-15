@@ -191,6 +191,8 @@ impl App {
         style.visuals.selection.bg_fill = Color32::from_rgb(70, 90, 120);
         style.visuals.selection.stroke = Stroke::new(1.0, pal().accent);
         style.visuals.text_cursor.stroke = Stroke::new(2.0, INK);
+        style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        style.interaction.selectable_labels = false; // un libellé cliquable montre la main, pas le curseur texte
         for w in [&mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active, &mut style.visuals.widgets.open, &mut style.visuals.widgets.noninteractive] {
             w.corner_radius = CornerRadius::same(12);
             w.bg_stroke = Stroke::NONE;
@@ -599,6 +601,17 @@ fn tr(s: impl Into<String>) -> String { ui::lang::tr(s) }
 trait HoverTr { fn hover_tr(self, t: impl Into<String>) -> Self; }
 impl HoverTr for egui::Response { fn hover_tr(self, t: impl Into<String>) -> Self { self.on_hover_text(tr(t)) } }
 
+/// Petite main sur tout ce qui se clique (boutons, pastilles, tuiles, liens), sauf si un widget a déjà choisi
+/// son curseur (texte, glisser).
+fn hand_cursor(ctx: &egui::Context) {
+    // « Text » : un libellé cliquable (lien « Bilan › »…) ; un champ de saisie, lui, se glisse aussi
+    let text = match ctx.output(|o| o.cursor_icon) { egui::CursorIcon::Default => false, egui::CursorIcon::Text => true, _ => return };
+    let hovered: Vec<egui::Id> = ctx.interaction_snapshot(|s| s.hovered.iter().copied().collect());
+    if hovered.iter().any(|id| ctx.read_response(*id).is_some_and(|r| r.sense.senses_click() && r.enabled() && !(text && r.sense.senses_drag()))) {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
 fn pill(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Response {
     let (fg, bg) = if primary { (Color32::BLACK, INK) } else { (INK, FIELD) };
     let b = egui::Button::new(rt(text).font(if primary { bold(13.5) } else { reg(13.5) }).color(fg)).fill(bg).corner_radius(16).min_size(vec2(0.0, 30.0));
@@ -756,6 +769,7 @@ impl eframe::App for App {
         }
         self.inline_toast(&ctx, shape);
         self.day_line(&root.painter().with_clip_rect(shape), shape);
+        hand_cursor(&ctx);
 
         let playing = self.music().is_some_and(|m| m.playing) || self.focus.run.is_some();
         if moving || settle < 1.0 { ctx.request_repaint(); }
