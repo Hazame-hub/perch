@@ -29,9 +29,9 @@ const EXT: &[(&str, &str)] = &[("X-WLP", "1"), ("Origin", "chrome-extension://ab
 fn file_persiste_et_acquittement() {
     let d = tmp("queue");
     let q = Queue::open(d.join("queue.jsonl"));
-    let a = q.push(1_000, 1_200_000, " GEO-12 revue ").unwrap();
+    let a = q.push(1_000, 1_200_000, " ABC-12 revue ").unwrap();
     let b = q.push(1_200_000, 2_400_000, "Réunion d'équipe").unwrap();
-    assert_eq!(a.text, "GEO-12 revue");
+    assert_eq!(a.text, "ABC-12 revue");
     assert_ne!(a.id, b.id);
     // relu après redémarrage
     let q2 = Queue::open(d.join("queue.jsonl"));
@@ -45,7 +45,7 @@ fn file_persiste_et_acquittement() {
 fn serveur_protocole_v1() {
     let d = tmp("server");
     let q = Queue::open(d.join("queue.jsonl"));
-    let e = q.push(0, 1_200_000, "GEO-1 api").unwrap();
+    let e = q.push(0, 1_200_000, "ABC-1 api").unwrap();
     let plans = Plans::open(d.join("plan.json"));
     let srv = server::start(0, q.clone(), plans.clone(), server::Opts { extension_id: String::new(), name: "test".into() }).unwrap();
     let p = srv.addr.port();
@@ -55,13 +55,13 @@ fn serveur_protocole_v1() {
     let (c, j) = http(p, "GET", "/wlp/v1/entries", EXT, "");
     assert_eq!(c, 200);
     assert_eq!(j["entries"][0]["id"], e.id);
-    assert_eq!(j["entries"][0]["text"], "GEO-1 api");
+    assert_eq!(j["entries"][0]["text"], "ABC-1 api");
     let (c, j) = http(p, "POST", "/wlp/v1/ack", EXT, &format!("{{\"ids\":[\"{}\"]}}", e.id));
     assert_eq!((c, j["removed"].as_u64()), (200, Some(1)));
     assert!(q.pending().is_empty());
     assert_eq!(http(p, "POST", "/wlp/v1/ack", EXT, "pas du json").0, 400);
     assert_eq!(http(p, "GET", "/autre", EXT, "").0, 404);
-    let body = r#"{"days":[{"date":"2026-12-16","tasks":[{"key":"GEO-1","summary":"API","sec":7200},{"key":"@CLASSER-1","summary":"Mails","done":true}]}]}"#;
+    let body = r#"{"days":[{"date":"2026-12-16","tasks":[{"key":"ABC-1","summary":"API","sec":7200},{"key":"@CLASSER-1","summary":"Mails","done":true}]}]}"#;
     assert_eq!(http(p, "POST", "/wlp/v1/plan", EXT, body), (200, serde_json::json!({ "days": 1 })));
     let t = Plans::open(d.join("plan.json")).tasks("2026-12-16");
     assert_eq!((t.len(), t[0].sec, t[1].done), (2, Some(7200), true));

@@ -7,8 +7,6 @@ Une pastille en haut de l'écran, façon encoche. Toutes les 20 minutes (réglab
 
 Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'extension, et les propose en choix rapides.
 
-![La question](docs/question.png)
-
 ## Installer
 
 1. Télécharge `perch.exe` depuis la dernière [Release](../../releases/latest).
@@ -20,7 +18,7 @@ Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'exte
 
 ## Utiliser
 
-- **Répondre** : tape une clé Jira et un mot (`GEO-412 mapping des statuts`), ou du texte libre (`Réunion d'équipe`), puis Entrée.
+- **Répondre** : tape une clé Jira et un mot (`ABC-42 export CSV`), ou du texte libre (`Réunion d'équipe`), puis Entrée.
   - une clé Jira va sur ce ticket ;
   - un texte libre va dans un bac « à classer » de l'extension ; une fois classé, la même réponse ira directement au bon ticket.
 - **Même chose** reprend la réponse précédente ; **Ignorer** (Échap) ne saisit rien pour la période.

@@ -153,7 +153,7 @@ impl App {
         let mins = ((self.ask_end - self.sched.since) / 60_000).max(0);
         ui.label(egui::RichText::new(format!("{}–{} ({mins} min) · sur quoi as-tu travaillé ?", hm(self.sched.since), hm(self.ask_end))).strong().size(14.0));
         ui.add_space(4.0);
-        let r = ui.add(egui::TextEdit::singleline(&mut self.text).hint_text("GEO-123 revue de la MR, ou texte libre").desired_width(f32::INFINITY));
+        let r = ui.add(egui::TextEdit::singleline(&mut self.text).hint_text("ABC-123 revue de la MR, ou texte libre").desired_width(f32::INFINITY));
         r.request_focus();
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
