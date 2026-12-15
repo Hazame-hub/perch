@@ -120,12 +120,12 @@ impl MediaWatch {
                         // TimeSpan/DateTime en 100 ns ; DateTime compte depuis 1601
                         let (mut pos, mut dur, mut pos_at) = (0.0, 0.0, crate::now_ms());
                         if let Ok(t) = s.GetTimelineProperties() {
-                            let p = t.Position().map(|x| x.Duration).unwrap_or(0);
-                            let e = t.EndTime().map(|x| x.Duration).unwrap_or(0);
-                            let st = t.StartTime().map(|x| x.Duration).unwrap_or(0);
+                            let p = t.Position().map(|x| x.duration).unwrap_or(0);
+                            let e = t.EndTime().map(|x| x.duration).unwrap_or(0);
+                            let st = t.StartTime().map(|x| x.duration).unwrap_or(0);
                             pos = (p - st) as f64 / 1e7;
                             dur = (e - st) as f64 / 1e7;
-                            if let Ok(u) = t.LastUpdatedTime() { if u.UniversalTime > 0 { pos_at = (u.UniversalTime / 10_000) - 11_644_473_600_000; } }
+                            if let Ok(u) = t.LastUpdatedTime() { if u.universal_time > 0 { pos_at = (u.universal_time / 10_000) - 11_644_473_600_000; } }
                         }
                         Some(Media { title, artist, playing, app, art: art.clone(), pos, dur, pos_at })
                     }).filter(|m| !m.title.is_empty());
