@@ -13,6 +13,8 @@ mod design;
 mod boost;
 mod upd;
 mod coderui;
+mod pamui;
+mod integr;
 
 use chrono::{Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -120,6 +122,8 @@ struct App {
     keys: boost::Keys,
     upd: upd::Updater,
     coder: coderui::Coder,
+    pam: pamui::Pam,
+    ics: integr::Ics,
     coder_msg: Arc<std::sync::Mutex<Option<(bool, String)>>>,
     notices: perch::worklog::notify::Notices,
     guide_step: usize,
@@ -189,6 +193,8 @@ impl App {
         style.visuals.selection.bg_fill = Color32::from_rgb(70, 90, 120);
         style.visuals.selection.stroke = Stroke::new(1.0, pal().accent);
         style.visuals.text_cursor.stroke = Stroke::new(2.0, INK);
+        style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        style.interaction.selectable_labels = false; // un libellé cliquable montre la main, pas le curseur texte
         for w in [&mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active, &mut style.visuals.widgets.open, &mut style.visuals.widgets.noninteractive] {
             w.corner_radius = CornerRadius::same(12);
             w.bg_stroke = Stroke::NONE;
@@ -211,6 +217,8 @@ impl App {
         let keys = boost::Keys::start(&cfg, &cc.egui_ctx);
         let upd = upd::Updater::start(cfg.update_check, &cc.egui_ctx);
         let coder = coderui::Coder::start(&cfg, &cc.egui_ctx);
+        let pam = pamui::Pam::start(&cc.egui_ctx);
+        let ics = integr::Ics::start(&cfg, plans.clone(), &cc.egui_ctx);
         let notices = perch::worklog::notify::Notices::default();
         if cfg.notify {
             let c = cc.egui_ctx.clone();
@@ -223,7 +231,7 @@ impl App {
         let m = more::More::new(&cfg, &data_dir(), clips.store.lock().unwrap().items.iter().map(|c| c.id).max().unwrap_or(0));
         let notes = Notes::open(data_dir().join("notes.json"));
         let last_pending = queue.pending().len();
-        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: first_view, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, keys, upd, coder, coder_msg: Default::default(), notices, guide_step: 0, review_edit: Default::default(), x, m,
+        Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: first_view, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, keys, upd, coder, pam, ics, coder_msg: Default::default(), notices, guide_step: 0, review_edit: Default::default(), x, m,
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
                hover_since: None, ask_waiting: None, working: work_state_load(), ask_soft: false, hold_peek: None, entered: false, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
                battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None, notes, note_text: String::new(), clips, clip_q: String::new(), clip_filter: ClipFilter::All, clip_sel: 0, thumbs: Default::default() }
@@ -247,6 +255,7 @@ impl App {
     }
     /// Événement de fond (réunion, objectif atteint) : même pastille animée, montrée dès que l'encoche est repliée.
     fn badge(&mut self, icon: Icon, text: impl Into<String>, color: Color32, secs: f32) {
+        if icon != Icon::Alarm && self.dnd_on() { return; }
         let now = Instant::now();
         let text = tr(text);
         // une autre alerte est encore à l'écran : celle-ci attend son tour (sauf si c'est la même)
@@ -320,7 +329,7 @@ impl App {
         if self.focus.run.is_some() { self.sched.since = now; }
         if self.focus.goal_reached(now) {
             let g = self.focus.run.as_ref().and_then(|r| r.goal_min).unwrap_or(0);
-            self.badge(Icon::Break, format!("{g} min de concentration : pense à faire une pause"), pal().pink, 8.0);
+            self.badge(Icon::Stretch, format!("{g} min de concentration · lève-toi et étire-toi"), ui::anim::STAND, 9.0);
         }
         if let Some(m) = self.plans.next_meeting(now) {
             let until = m.start - now;
@@ -349,7 +358,7 @@ impl App {
             Action::Wait => {}
             Action::Reset { from } => self.sched.since = from,
             // plein écran : la question attendra (elle revient au tick suivant, une fois l'écran libéré)
-            Action::Ask { .. } if self.busy() => {}
+            Action::Ask { .. } if self.busy() || self.dnd_on() => {}
             Action::Ask { .. } => {
                 let end = self.sched.period_end(&c);
                 if self.cfg.ask_popup { self.open_ask(end); }
@@ -410,6 +419,7 @@ impl App {
             self.history.retain(|h| !h.eq_ignore_ascii_case(&t));
             self.history.insert(0, t.clone());
             self.history.truncate(30);
+            self.learn_meeting(&t);
             if !t.starts_with("Réunion : ") { self.focus.set_current(&t); }
             self.last_answer = t;
         }
@@ -471,7 +481,7 @@ impl App {
                     let w = ctx.fonts_mut(|f| f.layout_no_wrap(t.text.clone(), reg(13.5), INK).size().x);
                     vec2((w + 70.0).clamp(220.0, 620.0), 38.0)
                 }
-                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.in_call() || !self.x.progress.active().is_empty() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
+                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.in_call() || !self.x.progress.active().is_empty() || self.dnd_on() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
                 None => vec2(if media { 250.0 } else { 220.0 }, 34.0),
             },
         }
@@ -596,6 +606,17 @@ fn tr(s: impl Into<String>) -> String { ui::lang::tr(s) }
 trait HoverTr { fn hover_tr(self, t: impl Into<String>) -> Self; }
 impl HoverTr for egui::Response { fn hover_tr(self, t: impl Into<String>) -> Self { self.on_hover_text(tr(t)) } }
 
+/// Petite main sur tout ce qui se clique (boutons, pastilles, tuiles, liens), sauf si un widget a déjà choisi
+/// son curseur (texte, glisser).
+fn hand_cursor(ctx: &egui::Context) {
+    // « Text » : un libellé cliquable (lien « Bilan › »…) ; un champ de saisie, lui, se glisse aussi
+    let text = match ctx.output(|o| o.cursor_icon) { egui::CursorIcon::Default => false, egui::CursorIcon::Text => true, _ => return };
+    let hovered: Vec<egui::Id> = ctx.interaction_snapshot(|s| s.hovered.iter().copied().collect());
+    if hovered.iter().any(|id| ctx.read_response(*id).is_some_and(|r| r.sense.senses_click() && r.enabled() && !(text && r.sense.senses_drag()))) {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
 fn pill(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Response {
     let (fg, bg) = if primary { (Color32::BLACK, INK) } else { (INK, FIELD) };
     let b = egui::Button::new(rt(text).font(if primary { bold(13.5) } else { reg(13.5) }).color(fg)).fill(bg).corner_radius(16).min_size(vec2(0.0, 30.0));
@@ -603,6 +624,8 @@ fn pill(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Re
 }
 
 impl eframe::App for App {
+    /// En quittant : rendre à Windows son « Ne pas déranger » s'il a été allumé par le Pomodoro.
+    fn on_exit(&mut self) { if self.m.win_dnd { ui::winx::set_windows_dnd(false); } }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         // Windows : fenêtre opaque découpée (pas de transparence, qui peut s'afficher en blanc selon la carte graphique)
         if cfg!(windows) { BG.to_normalized_gamma_f32() } else { [0.0, 0.0, 0.0, 0.0] }
@@ -753,6 +776,7 @@ impl eframe::App for App {
         }
         self.inline_toast(&ctx, shape);
         self.day_line(&root.painter().with_clip_rect(shape), shape);
+        hand_cursor(&ctx);
 
         let playing = self.music().is_some_and(|m| m.playing) || self.focus.run.is_some();
         if moving || settle < 1.0 { ctx.request_repaint(); }
@@ -782,14 +806,18 @@ impl App {
                 p.circle_filled(r.center(), 13.0 * pop, color.gamma_multiply(0.22 + 0.1 * pop.min(1.0)));
                 match extras::ringing(age).filter(|_| icon == Icon::Alarm) {
                     Some((tilt, ring, _)) => icons::alarm(p, Rect::from_center_size(r.center(), vec2(21.0, 21.0) * pop), color, tilt, ring),
+                    // petites animations : le bonhomme s'étire, le café fume
+                    None if icon == Icon::Stretch => ui::anim::stretch(p, Rect::from_center_size(r.center(), vec2(24.0, 24.0) * pop), age, color),
+                    None if icon == Icon::Break => ui::anim::coffee(p, Rect::from_center_size(r.center(), vec2(22.0, 22.0) * pop), age, 0.0, color),
                     None => icons::paint(p, Rect::from_center_size(r.center(), vec2(14.0, 14.0) * pop), icon, color),
                 }
+                if icon == Icon::Check && self.m.confetti.is_some_and(|c| c.elapsed() < Duration::from_secs(20)) { ui::anim::confetti(&p.with_clip_rect(ui.ctx().content_rect()), r.center(), age - 0.2, &[pal().ok, pal().warn, pal().pink, pal().accent, design::peach()]); }
                 // texte : glisse de la gauche en fondu, juste après le badge
                 let k = smooth(((age - 0.32) / 0.35).clamp(0.0, 1.0));
                 ui.add_space(6.0 - 14.0 * (1.0 - k));
                 ui.scope(|ui| { ui.set_opacity(k); ui.label(rt(text).font(bold(14.0)).color(INK)); });
             });
-            if age < 1.3 || icon == Icon::Alarm { ui.ctx().request_repaint(); }
+            if age < 1.3 || matches!(icon, Icon::Alarm | Icon::Stretch | Icon::Break) || (icon == Icon::Check && self.m.confetti.is_some() && age < 2.0) { ui.ctx().request_repaint(); }
             return;
         }
         if let Some(t) = &self.toast {
@@ -835,15 +863,25 @@ impl App {
             return;
         }
         if let Some(r) = self.focus.run.clone() {
-            let el = self.focus.elapsed_ms(now_ms()) as f64 / 1000.0;
+            let n = now_ms();
+            let el = self.focus.elapsed_ms(n);
+            let paused = self.focus.is_paused();
+            // temps affiché et part restante : Pomodoro, objectif, ou chrono libre (une heure par tour)
+            let (time, left) = match (self.m.pomo.as_ref().filter(|p| p.phase == perch::worklog::pomodoro::Phase::Work), r.goal_min) {
+                (Some(p), _) => (mmss(p.left_ms(n) as f64 / 1000.0), 1.0 - p.frac(n)),
+                (None, Some(g)) => { let g = g as i64 * 60_000; (mmss((g - el).max(0) as f64 / 1000.0), 1.0 - el as f32 / g as f32) }
+                (None, None) => (mmss(el as f64 / 1000.0), (el % 3_600_000) as f32 / 3_600_000.0),
+            };
+            let col = if paused { SUB } else { design::peach() };
+            // façon île dynamique : anneau à gauche, grand temps orange à droite
             ui.horizontal_centered(|ui| {
-                let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
-                let paused = self.focus.is_paused();
-                let pulse = if paused { 0.5 } else { 0.6 + 0.4 * (ui.input(|i| i.time) as f32 * 3.0).sin().abs() };
-                ui.painter().circle_filled(d.center(), 4.5, if paused { SUB } else { pal().pink.gamma_multiply(pulse) });
-                ui.label(rt(short(&r.text, 26)).font(reg(13.0)));
-                let left = if paused { Some("en pause".to_string()) } else { self.pomo_left() };
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(rt(left.unwrap_or_else(|| mmss(el))).font(bold(13.0)).color(if paused { SUB } else { pal().pink })); });
+                let (b, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                ui::anim::ring(ui.painter(), b.center(), 7.5, left, col);
+                ui.add_space(2.0);
+                ui.label(rt(short(&r.text, 22)).font(reg(13.0)).color(SUB));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(rt(if paused { "en pause".to_string() } else { time }).font(bold(17.0)).color(col));
+                });
             });
             return;
         }
@@ -863,6 +901,19 @@ impl App {
             return;
         }
         if self.download_collapsed(ui) { return; }
+        // ne pas déranger : la lune violette des modes de concentration
+        if self.dnd_on() && self.music().is_none_or(|m| !m.playing) {
+            let until = self.m.dnd_until;
+            ui.horizontal_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                icons::paint(ui.painter(), r.shrink(2.0), Icon::Moon, ui::anim::FOCUS);
+                ui.label(rt("Ne pas déranger").font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(rt(format!("{} {}", tr("jusqu'à"), hm(until))).font(bold(13.5)).color(ui::anim::FOCUS));
+                });
+            });
+            return;
+        }
         let media = self.music().filter(|m| m.playing);
         let art = media.as_ref().and_then(|m| self.art_texture(ui.ctx(), m));
         let mc = self.music_color(pal().pink);
@@ -922,7 +973,15 @@ impl App {
         let paused = self.paused();
         let n = self.planned().iter().filter(|t| !t.done).count();
         ui.horizontal(|ui| {
-            ring(ui, if compact { 22.0 } else { 34.0 }, self.frac(), if paused { FAINT } else { pal().accent });
+            if paused {
+                // en pause : un café qui fume ; un clic fait tourbillonner la vapeur
+                let d = if compact { 22.0 } else { 34.0 };
+                let (r, resp) = ui.allocate_exact_size(vec2(d, d), egui::Sense::click());
+                if resp.clicked() { self.m.coffee_click = Some(Instant::now()); }
+                let sw = self.m.coffee_click.map(|c| (1.0 - c.elapsed().as_secs_f32() / 1.8).max(0.0)).unwrap_or(0.0);
+                ui::anim::coffee(ui.painter(), r, self.m.anim_t(), sw * sw, pal().warn);
+                ui.ctx().request_repaint_after(Duration::from_millis(33));
+            } else { ring(ui, if compact { 22.0 } else { 34.0 }, self.frac(), pal().accent); }
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -952,7 +1011,7 @@ impl App {
                     }
                 } else if icons::button(ui, Icon::Break, s, "Pause d'une heure").clicked() {
                     self.sched.paused_until = now_ms() + 3_600_000;
-                    self.island(Icon::Pause, format!("En pause · reprise à {}", hm(self.sched.paused_until)), pal().warn);
+                    self.island(Icon::Break, format!("En pause · reprise à {}", hm(self.sched.paused_until)), pal().warn);
                 }
                 if icons::button(ui, Icon::Edit, s, "Noter maintenant").clicked() { self.open_ask(now_ms()); }
                 if n > 0 && icons::button(ui, Icon::List, s, "Tâches prévues aujourd'hui").clicked() { self.view = View::Tasks; }
@@ -972,6 +1031,7 @@ impl App {
     /// Tâche en cours et minuteur.
     fn focus_block(&mut self, ui: &mut egui::Ui) {
         if self.pomo_block(ui) { return; }
+        if self.focus.run.is_some() { self.live_timer(ui); return; }
         let running = self.focus.run.clone();
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());

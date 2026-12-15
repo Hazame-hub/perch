@@ -135,6 +135,26 @@ pub fn screenshot_dirs() -> Vec<PathBuf> {
 /// Ouvre les réglages « Ne pas déranger » de Windows.
 pub fn open_quiet_settings() { super::sys::open_url("ms-settings:quiethours"); }
 
+/// « Ne pas déranger » de Windows, allumé ou éteint. Il n'y a pas d'API publique : on publie l'état
+/// WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED (0 = éteint, 1 = priorité seulement) comme le fait Windows lui-même.
+/// Sans effet (et sans erreur visible) si une version de Windows l'ignore.
+pub fn set_windows_dnd(on: bool) -> bool {
+    #[cfg(windows)] {
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+        use windows::core::{s, w};
+        type Update = unsafe extern "system" fn(*const u64, *const core::ffi::c_void, u32, *const core::ffi::c_void, *const core::ffi::c_void, u32, u32) -> i32;
+        const STATE: u64 = 0x0D83_063E_A3BF_1C75;
+        unsafe {
+            let Ok(ntdll) = GetModuleHandleW(w!("ntdll.dll")) else { return false };
+            let Some(f) = GetProcAddress(ntdll, s!("NtUpdateWnfStateData")) else { return false };
+            let f: Update = std::mem::transmute(f);
+            let v: u32 = if on { 1 } else { 0 };
+            f(&STATE, &v as *const u32 as *const _, 4, std::ptr::null(), std::ptr::null(), 0, 0) >= 0
+        }
+    }
+    #[cfg(not(windows))] { let _ = on; false }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

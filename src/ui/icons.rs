@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon { Alarm, Play, Pause, Next, Prev, Edit, List, Break, Check, Circle, Stop, Calendar, Target, Note, Clip, Back, Close,
     Volume, Mute, Sun, Mic, MicOff, Cam, File, Terminal, Mirror, Download, Bell, Headset,
-    Bolt, Gear, Lock, Chart, Tomato }
+    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset, Stretch, Moon }
 
 fn tri(p: &egui::Painter, a: Pos2, b: Pos2, c: Pos2, col: Color32) {
     p.add(Shape::convex_polygon(vec![a, b, c], col, Stroke::NONE));
@@ -164,6 +164,31 @@ pub fn paint(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.add(Shape::line(vec![c + vec2(-0.30 * s, 0.0), c + vec2(-0.08 * s, 0.24 * s), c + vec2(0.34 * s, -0.26 * s)], Stroke::new(0.12 * s, col)));
         }
         Icon::Circle => { p.circle_stroke(c, 0.30 * s, Stroke::new(0.08 * s, col)); }
+        Icon::Plus => {
+            let k = Stroke::new(0.13 * s, col);
+            p.line_segment([c - vec2(0.36 * s, 0.0), c + vec2(0.36 * s, 0.0)], k);
+            p.line_segment([c - vec2(0.0, 0.36 * s), c + vec2(0.0, 0.36 * s)], k);
+        }
+        Icon::Stretch => super::anim::stretch(p, r, 1.4, col),
+        Icon::Moon => {
+            // croissant : un arc dont l'épaisseur gonfle au milieu (pas de polygone concave à remplir)
+            let (rad, n) = (0.30 * s, 28);
+            let pts: Vec<(Pos2, f32)> = (0..=n).map(|i| {
+                let f = i as f32 / n as f32;
+                let a = (75.0 + f * 300.0f32).to_radians();
+                (c + vec2(a.sin(), -a.cos()) * rad, (f * std::f32::consts::PI).sin())
+            }).collect();
+            for w in pts.windows(2) { p.line_segment([w[0].0, w[1].0], Stroke::new(0.03 * s + 0.24 * s * w[0].1.max(w[1].1).powf(0.9), col)); }
+        }
+        Icon::Reset => {
+            // flèche circulaire : arc de 300° qui finit par une pointe
+            let (rad, k) = (0.32 * s, Stroke::new(0.10 * s, col));
+            let pts: Vec<egui::Pos2> = (0..=24).map(|i| { let a = -1.2 + i as f32 / 24.0 * 5.2; c + vec2(a.cos(), a.sin()) * rad }).collect();
+            p.add(egui::Shape::line(pts, k));
+            let a = -1.2f32;
+            let tip = c + vec2(a.cos(), a.sin()) * rad;
+            p.add(egui::Shape::convex_polygon(vec![tip + vec2(-0.20 * s, -0.02 * s), tip + vec2(0.06 * s, -0.18 * s), tip + vec2(0.06 * s, 0.16 * s)], col, Stroke::NONE));
+        }
         Icon::Stop => { p.rect_filled(Rect::from_center_size(c, vec2(0.56 * s, 0.56 * s)), 0.10 * s, col); }
         Icon::Calendar => {
             let b = Rect::from_center_size(c + vec2(0.0, 0.04 * s), vec2(0.72 * s, 0.64 * s));

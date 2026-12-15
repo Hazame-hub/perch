@@ -33,6 +33,19 @@ pub struct Config {
     /// Coder : adresse https de l'instance et jeton de session chiffré par Windows (DPAPI, « dpapi:… »).
     pub coder_url: String,
     pub coder_token: String,
+    /// Lien privé du calendrier publié (ICS d'Outlook), chiffré par Windows (« dpapi:… »). Vide = pas de calendrier.
+    pub ics_url: String,
+    /// Fin d'un appel pendant une réunion dont on connaît le ticket : saisi tout seul.
+    pub call_autolog: bool,
+    /// Titre de réunion (en minuscules) → ticket, appris quand on répond avec une clé après un appel.
+    pub meeting_tickets: std::collections::BTreeMap<String, String>,
+    /// Page Confluence (titre) → ticket : son temps compte pour ce ticket.
+    pub confluence_links: std::collections::BTreeMap<String, String>,
+    /// Alertes Jira reçues par l'extension : passé à un autre statut, nouveau ticket assigné.
+    pub jira_alerts: bool,
+    /// Pendant le travail d'un Pomodoro : « Ne pas déranger » de Perch, et celui de Windows si `windows_dnd`.
+    pub pomo_dnd: bool,
+    pub windows_dnd: bool,
     /// Interface en anglais (sinon français).
     pub english: bool,
     /// Guide de démarrage déjà vu.
@@ -107,7 +120,8 @@ impl Default for Config {
                screen: "primary".into(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
                theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,
                day_summary: true, day_goal_min: 450, pomodoro_min: 25, break_min: 5, long_break_min: 15, long_break_every: 4, vpn: true, vpn_check: String::new(),
-               charge_animation: true }
+               charge_animation: true, ics_url: String::new(), call_autolog: true, meeting_tickets: Default::default(), confluence_links: Default::default(),
+               jira_alerts: true, pomo_dnd: true, windows_dnd: true }
     }
 }
 

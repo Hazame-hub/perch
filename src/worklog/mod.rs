@@ -15,6 +15,8 @@ pub mod focus;
 pub mod ide;
 pub mod journal;
 pub mod notify;
+pub mod ics;
+pub mod pam;
 pub mod launcher;
 pub mod notes;
 pub mod palette;

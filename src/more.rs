@@ -41,8 +41,29 @@ pub(crate) struct More {
     pub measured: Option<(View, f32)>,
     /// Fin de phase du Pomodoro en attente de réponse.
     pub pomo_end: Option<(design::PomoEnd, Instant)>,
-    /// Onglet Minuteur : mode choisi avant de démarrer (0 Pomodoro, 1 50 min, 2 libre).
+    /// Onglet Minuteur : mode choisi avant de démarrer (0 Pomodoro, 1 minuteur, 2 libre).
     pub timer_mode: u8,
+    /// Durée du minuteur choisie sur la règle (minutes) et position pendant qu'on la fait glisser.
+    pub timer_min: u32,
+    pub timer_drag: Option<f32>,
+    /// Rappels : 0 = rappel « dans N min », 1 = ne pas déranger.
+    pub remind_mode: u8,
+    pub remind_min: u32,
+    /// Ne pas déranger : jusqu'à quand (ms) et durée choisie sur la règle.
+    pub dnd_until: i64,
+    pub dnd_min: u32,
+    /// Fin de journée : minutes à enregistrer sur la tâche (None = le reste de l'objectif du jour).
+    pub eod_min: Option<u32>,
+    /// Animations : clic sur le café, confettis de l'objectif du jour, rappel d'étirement (ms du dernier).
+    pub coffee_click: Option<Instant>,
+    pub confetti: Option<Instant>,
+    pub stretch_at: i64,
+    /// « Ne pas déranger » posé par le Pomodoro (et celui de Windows), pour le lever à la pause.
+    pub pomo_dnd: bool,
+    pub win_dnd: bool,
+    /// Dernière page Confluence non liée vue au premier plan (titre, quand).
+    pub conf_page: Option<(String, i64)>,
+    born: Instant,
     /// Dernier VS Code / code-server vu au premier plan, avec la clé tirée de sa branche, et quand.
     pub ide: Option<(Ide, Option<String>, i64)>,
     /// Temps passé dans l'éditeur sans mode travail (pour la proposition « Commencer ? »).
@@ -57,6 +78,8 @@ pub(crate) struct More {
 pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work }
 
 impl More {
+    /// Horloge des animations (secondes depuis le lancement).
+    pub fn anim_t(&self) -> f32 { self.born.elapsed().as_secs_f32() }
     pub fn new(cfg: &Config, dir: &std::path::Path, clips_last: u64) -> More {
         let shots = winx::screenshot_dirs().iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path())).collect();
         More {
@@ -88,6 +111,20 @@ impl More {
             measured: None,
             pomo_end: None,
             timer_mode: 0,
+            timer_min: 50,
+            remind_mode: 0,
+            remind_min: 10,
+            dnd_until: 0,
+            dnd_min: 60,
+            eod_min: None,
+            coffee_click: None,
+            confetti: None,
+            stretch_at: 0,
+            pomo_dnd: false,
+            win_dnd: false,
+            conf_page: None,
+            born: Instant::now(),
+            timer_drag: None,
             ide: None,
             code_ms: 0,
             nudge: None,
@@ -127,7 +164,14 @@ impl App {
                 // VS Code / code-server : la branche donne le ticket (feature/ABC-123-…), sinon une clé dans le titre
                 let editor = if self.cfg.ide { ide::parse(&t) } else { None };
                 let from_branch = editor.as_ref().and_then(|i| i.branch.as_deref()).and_then(|b| ide::branch_key(b, &projects));
-                let key = from_branch.clone().or_else(|| plan::find_keys(&t, &projects).into_iter().next());
+                let mut key = from_branch.clone().or_else(|| plan::find_keys(&t, &projects).into_iter().next());
+                // page Confluence liée à un ticket : son temps compte pour lui ; sinon on proposera de la lier
+                if key.is_none() && let Some(page) = App::confluence_page(&t) {
+                    match self.cfg.confluence_links.get(&page.to_lowercase()) {
+                        Some(k) => key = Some(k.clone()),
+                        None => self.m.conf_page = Some((page, now)),
+                    }
+                }
                 if let Some(k) = key {
                     match self.m.seen.iter_mut().find(|s| s.0 == k) { Some(s) => { s.1 += dt.min(5_000); s.2 = now; } None => self.m.seen.push((k, dt.min(5_000), now)) }
                 }
@@ -218,7 +262,28 @@ impl App {
     }
 
     /// Une saisie vient d'être enregistrée : elle va aussi au journal du bilan.
-    pub(crate) fn logged(&mut self, a: i64, b: i64, t: &str) { self.m.journal.add(a, b, t); }
+    pub(crate) fn logged(&mut self, a: i64, b: i64, t: &str) {
+        let goal = self.cfg.day_goal_min.max(1) as i64;
+        let before = self.today_summary().1;
+        self.m.journal.add(a, b, t);
+        let after = self.today_summary().1;
+        // objectif du jour franchi : confettis
+        if before < goal && after >= goal {
+            self.m.confetti = Some(Instant::now());
+            self.badge(Icon::Check, format!("Objectif du jour atteint · {}", dur(after * 60)), pal().ok, 6.0);
+        }
+    }
+
+    /// Toutes les 90 min de travail sans pause (hors Pomodoro, qui a les siennes) : le bonhomme qui s'étire.
+    pub(crate) fn stretch_tick(&mut self) {
+        let now = now_ms();
+        if !self.working || self.paused() || self.m.pomo.is_some() { self.m.stretch_at = 0; return; }
+        if self.m.stretch_at == 0 { self.m.stretch_at = now; return; }
+        if now - self.m.stretch_at >= 90 * 60_000 {
+            self.m.stretch_at = now;
+            self.badge(Icon::Stretch, "1 h 30 sans pause · lève-toi et étire-toi", ui::anim::STAND, 9.0);
+        }
+    }
 
     pub(crate) fn today_summary(&self) -> (Vec<(String, i64)>, i64) {
         let n = now_ms();
@@ -300,20 +365,17 @@ impl App {
         let Some(p) = self.m.pomo.as_ref().filter(|p| matches!(p.phase, pomodoro::Phase::Break { .. })) else { return false };
         let n = now_ms();
         ui.horizontal_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
-            icons::paint(ui.painter(), r, Icon::Tomato, pal().ok);
-            ui.label(rt(format!("Pause · {} fait{}", p.done, if p.done > 1 { "s" } else { "" })).font(reg(13.0)));
+            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+            ui::anim::coffee(ui.painter(), r, self.m.anim_t(), 0.0, pal().ok);
+            ui.label(rt(format!("Pause · {} fait{}", p.done, if p.done > 1 { "s" } else { "" })).font(reg(13.0)).color(SUB));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(rt(mmss(p.left_ms(n) as f64 / 1000.0)).font(bold(13.0)).color(pal().ok));
-                progress(ui, 1.0 - p.frac(n), pal().ok, 44.0);
+                ui.label(rt(mmss(p.left_ms(n) as f64 / 1000.0)).font(bold(17.0)).color(pal().ok));
+                let (b, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+                ui::anim::ring(ui.painter(), b.center(), 7.0, 1.0 - p.frac(n), pal().ok);
             });
         });
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        ui.ctx().request_repaint_after(Duration::from_millis(40));
         true
-    }
-    /// Pendant le travail du Pomodoro : temps restant à côté du minuteur.
-    pub(crate) fn pomo_left(&self) -> Option<String> {
-        self.m.pomo.as_ref().filter(|p| p.phase == pomodoro::Phase::Work).map(|p| format!("reste {}", mmss(p.left_ms(now_ms()) as f64 / 1000.0)))
     }
 
     // ---------- survol : troisième rangée ----------
@@ -333,40 +395,92 @@ impl App {
     // ---------- vues ----------
 
     pub(crate) fn remind_view(&mut self, ui: &mut egui::Ui) {
-        self.header(ui, "Rappels", "« 16h appeler Paul », « dans 10 min thé », « demain 9h revue »");
-        ui.add_space(6.0);
-        let parsed = reminder::parse(&self.m.remind_text, now_ms());
-        let r = ui.add(egui::TextEdit::singleline(&mut self.m.remind_text).hint_text(rt("Quand et quoi ?").color(FAINT))
-            .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
-        if self.want_focus { r.request_focus(); self.want_focus = false; }
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.add_space(4.0);
+        let peach = design::peach();
+        let now = now_ms();
+        let dnd = self.dnd_on();
         ui.horizontal(|ui| {
-            match &parsed {
-                Some(p) => { ui.label(rt(format!("{} {} · {}", when_day(p.at), hm(p.at), short(&p.text, 40))).font(reg(12.5)).color(pal().ok)); }
-                None if !self.m.remind_text.trim().is_empty() => { ui.label(rt("Heure ou délai non reconnu").font(reg(12.5)).color(FAINT)); }
-                None => {}
-            }
+            ui.label(rt(if self.m.remind_mode == 0 { "Rappel" } else { "Ne pas déranger" }).font(bold(17.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if (pill(ui, "Ajouter", true, parsed.is_some()).clicked() || enter) && let Some(p) = parsed.clone() {
-                    self.m.reminders.add(p.clone());
-                    self.m.remind_text.clear();
-                    self.island(Icon::Alarm, format!("Rappel à {} · {}", hm(p.at), short(&p.text, 30)), pal().ok);
+                if icons::button(ui, Icon::Close, 13.0, "Fermer (Échap)").clicked() { self.view = View::Collapsed; }
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (i, label) in [(1u8, if dnd { format!("{} · {}", tr("Ne pas déranger"), hm(self.m.dnd_until)) } else { tr("Ne pas déranger") }), (0, tr("Rappel"))] {
+                    let on = self.m.remind_mode == i;
+                    let b = egui::Button::new(rt(label).font(reg(12.5)).color(if on { peach } else { SUB })).fill(if on { peach.gamma_multiply(0.18) } else { FIELD }).corner_radius(12);
+                    if ui.add(b).clicked() { self.m.remind_mode = i; }
                 }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
+        if self.m.remind_mode == 1 { self.dnd_panel(ui); return; }
+        // un texte avec une heure (« 16h appeler Paul ») l'emporte ; sinon la règle donne le délai
+        let parsed = reminder::parse(&self.m.remind_text, now);
+        let r = ui.add(egui::TextEdit::singleline(&mut self.m.remind_text).hint_text(rt("Quoi ? (ou « 16h appeler Paul »)").color(FAINT))
+            .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
+        if self.want_focus { r.request_focus(); self.want_focus = false; }
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let sc = design::Scale { step: 1.0, label_every: 5, min: 1.0, max: 240.0 };
+        let col = if parsed.is_some() { SUB } else { peach };
+        design::ruler_pick(ui, "rappel", &mut self.m.remind_min, &sc, col, &design::hm_label);
+        let what = self.m.remind_text.trim().to_string();
+        let item = parsed.clone().or_else(|| (!what.is_empty()).then(|| reminder::Reminder { at: now + self.m.remind_min as i64 * 60_000, text: what.clone() }));
+        let at = item.as_ref().map(|i| i.at).unwrap_or(now + self.m.remind_min as i64 * 60_000);
+        ui.horizontal(|ui| {
+            let add = design::tint_pill(ui, "Me le rappeler", Some(Icon::Alarm), peach, item.is_some()).hover_tr("Écris d'abord quoi te rappeler").clicked();
+            if (add || enter) && let Some(p) = item.clone() {
+                self.m.reminders.add(p.clone());
+                self.m.remind_text.clear();
+                self.island(Icon::Alarm, format!("Rappel à {} · {}", hm(p.at), short(&p.text, 30)), pal().ok);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(rt(hm(at)).font(reg(34.0)).color(col));
+                let m = ((at - now) / 60_000).max(1);
+                ui.label(rt(format!("{} {} ·", when_day(at), if m < 60 { format!("dans {m} min") } else { format!("dans {}", dur(m * 60)) }).trim().to_string()).font(reg(12.5)).color(SUB));
+            });
+        });
+        ui.add_space(4.0);
         let mut del = None;
-        for r in self.m.reminders.items.iter().take(6) {
+        for r in self.m.reminders.items.iter().take(5) {
             ui.horizontal(|ui| {
-                ui.label(rt(format!("{} {}", when_day(r.at), hm(r.at))).font(bold(13.0)).color(pal().warn));
+                ui.label(rt(format!("{} {}", when_day(r.at), hm(r.at))).font(bold(13.0)).color(peach));
                 ui.label(rt(short(&r.text, 46)).font(reg(13.5)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if icons::button(ui, Icon::Close, 11.0, "Supprimer").clicked() { del = Some(r.clone()); } });
             });
         }
         if let Some(r) = del { self.m.reminders.remove(r.at, &r.text); }
     }
-    pub(crate) fn remind_h(&self) -> f32 { 150.0 + 28.0 * self.m.reminders.items.len().min(6) as f32 }
+    pub(crate) fn remind_h(&self) -> f32 {
+        if self.m.remind_mode == 1 { 236.0 } else { 236.0 + 26.0 * self.m.reminders.items.len().min(5) as f32 }
+    }
+
+    /// Ne pas déranger en cours ?
+    pub(crate) fn dnd_on(&self) -> bool { now_ms() < self.m.dnd_until }
+
+    fn dnd_panel(&mut self, ui: &mut egui::Ui) {
+        let peach = design::peach();
+        let now = now_ms();
+        let on = self.dnd_on();
+        ui.label(rt("Pas de question ni d'alerte pendant ce temps ; les réunions et tes rappels passent quand même.").font(reg(12.5)).color(SUB));
+        let sc = design::Scale { step: 5.0, label_every: 6, min: 5.0, max: 480.0 };
+        let mut v = if on { (((self.m.dnd_until - now) as f32 / 60_000.0 / 5.0).ceil() * 5.0) as u32 } else { self.m.dnd_min };
+        if design::ruler_pick(ui, "dnd", &mut v, &sc, peach, &design::hm_label) {
+            self.m.dnd_min = v;
+            if on { self.m.dnd_until = now + v as i64 * 60_000; }
+        }
+        ui.horizontal(|ui| {
+            if on {
+                if design::tint_pill(ui, "Arrêter", Some(Icon::Stop), pal().over, true).clicked() { self.m.dnd_until = 0; self.island(Icon::Bell, "Notifications rétablies", pal().ok); }
+            } else if design::tint_pill(ui, "Activer", Some(Icon::Moon), ui::anim::FOCUS, true).clicked() {
+                self.m.dnd_until = now + self.m.dnd_min as i64 * 60_000;
+                self.island(Icon::Moon, format!("Ne pas déranger jusqu'à {}", hm(self.m.dnd_until)), ui::anim::FOCUS);
+                self.view = View::Collapsed;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let until = if on { self.m.dnd_until } else { now + v as i64 * 60_000 };
+                ui.label(rt(hm(until)).font(reg(34.0)).color(peach));
+                ui.label(rt(if on { "en silence jusqu'à" } else { "jusqu'à" }).font(reg(12.5)).color(SUB));
+            });
+        });
+    }
 
     pub(crate) fn summary_view(&mut self, ui: &mut egui::Ui) {
         let (by, total) = self.today_summary();
@@ -388,6 +502,7 @@ impl App {
                 });
             });
         }
+        self.eod_card(ui, total, goal);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if pill(ui, "Copier le bilan", false, true).clicked() {
@@ -399,11 +514,52 @@ impl App {
             if pill(ui, "Fermer", true, true).clicked() { self.view = View::Collapsed; }
         });
     }
-    pub(crate) fn summary_h(&self) -> f32 { 140.0 + 30.0 * self.today_summary().0.len().clamp(1, 7) as f32 }
+    pub(crate) fn summary_h(&self) -> f32 { 140.0 + 30.0 * self.today_summary().0.len().clamp(1, 7) as f32 + if self.eod_task().is_some() { 156.0 } else { 0.0 } }
+
+    /// La tâche du moment (minuteur en marche, sinon la tâche choisie).
+    fn eod_task(&self) -> Option<String> {
+        self.focus.run.as_ref().map(|r| r.text.clone()).or_else(|| self.focus.current.clone()).filter(|t| !t.trim().is_empty())
+    }
+
+    /// Fin de journée : une règle pour enregistrer le reste (par défaut ce qui manque pour l'objectif) sur la tâche du moment.
+    fn eod_card(&mut self, ui: &mut egui::Ui, total: i64, goal: i64) {
+        let Some(task) = self.eod_task() else { return };
+        let peach = design::peach();
+        let running = self.focus.run.as_ref().map(|_| self.focus.elapsed_ms(now_ms()) / 60_000).unwrap_or(0);
+        let left = ((goal - total - running).max(0) as u32 / 15) * 15;
+        let mut v = self.m.eod_min.unwrap_or(left.max(15));
+        ui.add_space(10.0);
+        // directement sur le fond noir, comme le minuteur (pas de carte grise derrière la règle)
+        ui.scope(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(rt("Fin de journée").font(bold(12.0)).color(SUB));
+                ui.label(rt(format!("· {} {}", tr("il manque"), dur((goal - total - running).max(0) * 60))).font(reg(12.0)).color(FAINT));
+            });
+            let sc = design::Scale { step: 15.0, label_every: 4, min: 15.0, max: 600.0 };
+            if design::ruler_pick(ui, "fin-journee", &mut v, &sc, peach, &design::hm_label) { self.m.eod_min = Some(v); }
+            ui.horizontal(|ui| {
+                let label = format!("{} {}", tr("Tout enregistrer"), dur(v as i64 * 60));
+                if design::tint_pill(ui, &label, Some(Icon::Check), peach, true).hover_tr("Le minuteur en cours est arrêté et enregistré d'abord ; ce temps finit maintenant").clicked() {
+                    if self.focus.run.is_some() { self.stop_run(); }
+                    let now = now_ms();
+                    let a = now - v as i64 * 60_000;
+                    match self.queue.push(a, now, &task) {
+                        Ok(_) => { self.logged(a, now, &task); self.island(Icon::Check, format!("{} · {}", dur(v as i64 * 60), short(&task, 34)), pal().ok); self.last_pending = self.queue.pending().len(); self.m.eod_min = None; }
+                        Err(e) => self.toast(format!("Erreur : {e}"), pal().warn, 5.0),
+                    }
+                }
+                ui.label(rt(format!("→ {}", short(&task, 34))).font(bold(13.5)));
+            });
+        });
+    }
 
     pub(crate) fn settings_view(&mut self, ui: &mut egui::Ui) {
         self.header(ui, "Réglages", "enregistrés tout de suite dans config.json");
         ui.add_space(8.0);
+        egui::ScrollArea::vertical().id_salt("reglages-defile").max_height(410.0).auto_shrink([false, false]).show(ui, |ui| self.settings_body(ui));
+    }
+
+    fn settings_body(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         ui.label(rt("Couleurs").font(bold(12.5)).color(SUB));
         ui.horizontal(|ui| {
@@ -422,7 +578,7 @@ impl App {
         });
         ui.add_space(8.0);
         ui.label(rt("Options").font(bold(12.5)).color(SUB));
-        let toggles: [(&str, fn(&mut Config) -> &mut bool); 13] = [
+        let toggles: [(&str, fn(&mut Config) -> &mut bool); 17] = [
             ("Carillon avec le réveil", |c| &mut c.alarm_sound),
             ("Musique en pause pendant les appels", |c| &mut c.pause_music_in_calls),
             ("Proposer le ticket vu dans la fenêtre active", |c| &mut c.detect_ticket),
@@ -436,6 +592,10 @@ impl App {
             ("Lire VS Code / code-server (dossier, branche)", |c| &mut c.ide),
             ("Proposer de commencer quand je code", |c| &mut c.ide_nudge),
             ("Interface en anglais", |c| &mut c.english),
+            ("Réunion : saisir l'appel sur son ticket", |c| &mut c.call_autolog),
+            ("Alertes Jira (statut, assigné)", |c| &mut c.jira_alerts),
+            ("Pomodoro : ne pas déranger", |c| &mut c.pomo_dnd),
+            ("… et celui de Windows", |c| &mut c.windows_dnd),
         ];
         egui::Grid::new("reglages").num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
             for (i, (label, f)) in toggles.iter().enumerate() {
@@ -467,6 +627,8 @@ impl App {
         });
         ui.add_space(6.0);
         if self.coder_settings(ui) { changed = true; }
+        ui.add_space(6.0);
+        if self.ics_settings(ui) { changed = true; }
         if changed {
             ui::lang::set_lang(if self.cfg.english { "en" } else { "fr" });
             if let Err(e) = self.cfg.save(&data_dir().join("config.json")) { self.toast(format!("Réglages non enregistrés : {e}"), pal().warn, 4.0); }
@@ -707,3 +869,13 @@ impl App {
     }
 }
 
+
+impl App {
+    /// Durée choisie sur la règle : la durée du Pomodoro (enregistrée) ou celle du minuteur.
+    pub(crate) fn set_timer_min(&mut self, mode: u8, m: u32) {
+        let m = m.clamp(1, 120);
+        if mode == 0 {
+            if self.cfg.pomodoro_min != m { self.cfg.pomodoro_min = m; let _ = self.cfg.save(&data_dir().join("config.json")); }
+        } else { self.m.timer_min = m; }
+    }
+}
