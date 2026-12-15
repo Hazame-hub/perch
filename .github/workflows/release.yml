@@ -1,8 +1,9 @@
 name: Release
-# Pousser un tag vX.Y.Z construit perch.exe sous Windows et l'attache à une Release GitHub.
+# À chaque push sur main dont la version (Cargo.toml) n'a pas encore de Release : construit perch.exe sous Windows
+# et publie la Release vX.Y.Z (le tag est créé par l'action). Pour sortir une version : monter `version` dans Cargo.toml.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -11,22 +12,39 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "$v" -R "${{ github.repository }}" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.v.outputs.new == 'true'
+
       - uses: Swatinem/rust-cache@v2
+        if: steps.v.outputs.new == 'true'
       - run: cargo test --locked
+        if: steps.v.outputs.new == 'true'
       - run: cargo build --release --locked
+        if: steps.v.outputs.new == 'true'
       - name: Paquet
+        if: steps.v.outputs.new == 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/perch.exe dist/
-          Compress-Archive -Path dist/perch.exe -DestinationPath "perch-${{ github.ref_name }}-windows-x64.zip"
+          Compress-Archive -Path dist/perch.exe -DestinationPath "perch-${{ steps.v.outputs.tag }}-windows-x64.zip"
           (Get-FileHash dist/perch.exe -Algorithm SHA256).Hash | Out-File -Encoding ascii perch.exe.sha256
       - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+        if: steps.v.outputs.new == 'true'
         with:
+          tag_name: ${{ steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: |
-            perch-${{ github.ref_name }}-windows-x64.zip
+            perch-${{ steps.v.outputs.tag }}-windows-x64.zip
             dist/perch.exe
             perch.exe.sha256
           generate_release_notes: true

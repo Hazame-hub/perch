@@ -63,5 +63,5 @@ Les réponses non encore relevées sont dans `queue.jsonl`, les tâches prévues
 cargo test
 cargo run
 ```
-Une Release est construite par GitHub Actions à chaque tag `vX.Y.Z` (`git tag v0.1.1 && git push --tags`).
+Une Release `vX.Y.Z` est construite par GitHub Actions à chaque push sur `main` dont la version de `Cargo.toml` n'a pas encore de Release.
 Le code est en deux parties : `src/worklog/` (file, planification, serveur, sans interface, testé) et `src/main.rs` (interface egui).
