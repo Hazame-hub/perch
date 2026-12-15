@@ -140,7 +140,9 @@ impl App {
             else { self.badge(Icon::Download, format!("Téléchargement interrompu · {}", short(&d.name, 30)), pal().warn, 4.0); }
         }
         if !self.x.progress.active().is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
-        if let Some(d) = self.x.demo.take() { self.demo_alert(d == "reunion"); }
+        if let Some(d) = self.x.demo.take() {
+            if d == "pomo" { self.demo_pomo(); } else { self.demo_alert(d == "reunion"); }
+        }
         self.weather_refresh();
         self.lyrics_refresh();
         // miroir : la caméra n'est ouverte que tant que la vue est affichée
@@ -205,7 +207,7 @@ impl App {
         if root.ctx().input(|i| i.pointer.button_clicked(egui::PointerButton::Middle)) { self.x.audio.toggle_mute(); }
         let d = root.ctx().input(|i| i.smooth_scroll_delta);
         if d.y.abs() > 0.1 && let Some(l) = self.x.audio.level() { self.x.audio.set_volume(l.volume + d.y * 0.0015); }
-        self.x.swipe += d.x;
+        if self.view == View::Collapsed { self.x.swipe += d.x; }
         if self.x.swipe.abs() > 90.0 && self.music().is_some() {
             self.media.send(if self.x.swipe < 0.0 { MediaCmd::Next } else { MediaCmd::Prev });
             let next = self.x.swipe < 0.0;
@@ -334,27 +336,13 @@ impl App {
         });
         ui.add_space(4.0);
     }
-    pub(crate) fn call_row_h(&self) -> f32 { if self.cfg.calls && (!self.x.usage.mic.is_empty() || !self.x.usage.cam.is_empty()) { 34.0 } else { 0.0 } }
 
-    /// Deuxième rangée d'outils du survol : fichiers, lanceur, miroir ; à droite météo, processeur, mémoire.
-    pub(crate) fn tools_row(&mut self, ui: &mut egui::Ui) {
-        let files = self.x.shelf.list().len();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let ftxt = if files > 0 { format!("Fichiers · {files}") } else { "Fichiers".into() };
-            if tool_chip(ui, Icon::File, &ftxt).clicked() { self.view = View::Shelf; }
-            if tool_chip(ui, Icon::Terminal, "Lanceur").clicked() { self.open_launcher(); }
-            if tool_chip(ui, Icon::Mirror, "Miroir").clicked() { self.view = View::Mirror; }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut parts = Vec::new();
-                if let Some(w) = self.x.weather.lock().unwrap().clone() {
-                    let place = self.cfg.weather.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-                    parts.push(format!("{:.0}° {} {}", w.temp, web::weather_label(w.code).1, place));
-                }
-                if let Some(s) = self.x.stats { parts.push(format!("CPU {:.0} % · RAM {:.0} %", s.cpu, s.ram)); }
-                ui.label(RichText::new(parts.join(" · ")).font(reg(11.5)).color(FAINT));
-            });
-        });
+
+    /// Météo en une ligne (« 7° Nuageux Paris »), si activée et reçue.
+    pub(crate) fn weather_now(&self) -> Option<String> {
+        let w = self.x.weather.lock().unwrap().clone()?;
+        let place = self.cfg.weather.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+        Some(format!("{:.0}° {} {}", w.temp, web::weather_label(w.code).1, place).trim().to_string())
     }
 
     /// Paroles : ligne en cours sous le titre (si activé et trouvées).
@@ -368,11 +356,6 @@ impl App {
             if let Some(n) = next { ui.label(RichText::new(short(n, 60)).font(reg(12.0)).color(FAINT)); }
         });
         ui.ctx().request_repaint_after(Duration::from_millis(250));
-    }
-    pub(crate) fn lyric_h(&self, m: Option<&Media>) -> f32 {
-        let Some(m) = m.filter(|_| self.cfg.lyrics) else { return 0.0 };
-        let g = self.x.lyrics.lock().unwrap();
-        if g.0 == lyrics_key(m) && !g.1.is_empty() { 44.0 } else { 0.0 }
     }
 
     fn weather_refresh(&mut self) {
@@ -443,7 +426,7 @@ impl App {
     }
     pub(crate) fn shelf_h(&self) -> f32 { let n = self.x.shelf.list().len(); if n == 0 { 150.0 } else { 120.0 + 34.0 * n.min(5) as f32 } }
 
-    fn open_launcher(&mut self) {
+    pub(crate) fn open_launcher(&mut self) {
         self.view = View::Launcher;
         self.want_focus = true;
         self.x.launch_q.clear();
@@ -560,7 +543,8 @@ impl App {
     /// l'encoche fait un petit sursaut (on pousse la vitesse du ressort, il rebondit tout seul).
     pub(crate) fn attention(&mut self) {
         let alarm = self.toast.as_ref().filter(|t| t.icon == Some(Icon::Alarm) && Instant::now() < t.until).map(|t| t.born);
-        let card = self.meeting_card.as_ref().filter(|_| self.view == View::Meeting).map(|(_, t)| *t);
+        let card = self.meeting_card.as_ref().filter(|_| self.view == View::Meeting).map(|(_, t)| *t)
+            .or(self.m.pomo_end.filter(|_| self.view == View::PomoEnd).map(|(_, t)| t));
         let (born, n) = match (alarm, card) {
             (Some(b), _) if self.view == View::Collapsed => (b, ringing(b.elapsed().as_secs_f32()).map(|r| r.2)),
             // la carte : un sursaut à l'ouverture puis toutes les 4 s

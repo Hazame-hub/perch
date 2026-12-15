@@ -55,6 +55,20 @@ impl Pomodoro {
         self.until += d;
         d
     }
+    /// Fin de session : « +N min » de travail (le cycle n'est pas encore compté comme fait).
+    pub fn extend_work(&mut self, now: i64, m: u32) {
+        if matches!(self.phase, Phase::Break { .. }) { self.done = self.done.saturating_sub(1); }
+        self.phase = Phase::Work; self.started = now; self.until = now + m as i64 * 60_000; self.paused = None;
+    }
+    /// Fin de session : passer la pause, nouveau cycle de travail tout de suite.
+    pub fn skip_break(&mut self, now: i64) {
+        self.phase = Phase::Work; self.started = now; self.until = now + self.d.work_min as i64 * 60_000; self.paused = None;
+    }
+    /// Fin de pause : « +N min » de pause.
+    pub fn extend_break(&mut self, now: i64, m: u32) {
+        let long = matches!(self.phase, Phase::Break { long: true });
+        self.phase = Phase::Break { long }; self.started = now; self.until = now + m as i64 * 60_000; self.paused = None;
+    }
     /// Ajoute des minutes à la phase en cours.
     pub fn add_min(&mut self, m: u32) { self.until += m as i64 * 60_000; }
 }
@@ -85,5 +99,16 @@ mod tests {
         p.add_min(5);
         assert_eq!(p.tick(39 * 60_000), None);
         assert!(p.tick(40 * 60_000).is_some());
+    }
+    #[test]
+    fn fin_de_session_au_choix() {
+        let d = Durations { work_min: 25, short_min: 5, long_min: 15, long_every: 4 };
+        let mut p = Pomodoro::start(0, d);
+        assert!(matches!(p.tick(25 * 60_000), Some(Event::WorkDone { n: 1, .. })));
+        p.extend_work(26 * 60_000, 5);
+        assert_eq!((p.phase, p.done, p.until), (Phase::Work, 0, 31 * 60_000));
+        assert!(matches!(p.tick(31 * 60_000), Some(Event::WorkDone { n: 1, .. })));
+        p.skip_break(32 * 60_000);
+        assert_eq!((p.phase, p.done, p.until), (Phase::Work, 1, 57 * 60_000));
     }
 }

@@ -36,6 +36,11 @@ pub(crate) struct More {
     pub queue: std::collections::VecDeque<(Icon, String, Color32, f32)>,
     /// Rappel arrivé à échéance, montré en carte (Fait / +10 min / +1 h).
     pub due: Option<(reminder::Reminder, Instant)>,
+    pub tab_swipe: f32,
+    /// Hauteur du contenu mesurée à l'image précédente (Accueil, Minuteur).
+    pub measured: Option<(View, f32)>,
+    /// Fin de phase du Pomodoro en attente de réponse.
+    pub pomo_end: Option<(design::PomoEnd, Instant)>,
 }
 
 /// Ce qui démarre quand la tâche est choisie.
@@ -70,6 +75,9 @@ impl More {
             after: After::Nothing,
             queue: Default::default(),
             due: None,
+            tab_swipe: 0.0,
+            measured: None,
+            pomo_end: None,
         }
     }
 }
@@ -221,20 +229,23 @@ impl App {
     }
     fn pomo_tick(&mut self, now: i64) {
         // minuteur arrêté à la main pendant le travail : le Pomodoro s'arrête aussi
-        if self.m.pomo.as_ref().is_some_and(|p| p.phase == pomodoro::Phase::Work) && self.focus.run.is_none() { self.m.pomo = None; return; }
+        if self.m.pomo.as_ref().is_some_and(|p| p.phase == pomodoro::Phase::Work && p.paused.is_none()) && self.focus.run.is_none() && self.m.pomo_end.is_none() { self.m.pomo = None; return; }
+        // carte en attente (l'encoche était occupée) : dès qu'elle est libre
+        if self.m.pomo_end.is_some() && self.view != View::PomoEnd && !self.busy() && matches!(self.view, View::Collapsed | View::Peek) { self.view = View::PomoEnd; self.ring(); }
         let Some(ev) = self.m.pomo.as_mut().and_then(|p| p.tick(now)) else { return };
-        match ev {
+        // la phase suivante attend la réponse : « Prendre la pause / +5 min / Passer », « Reprendre / +5 min / Arrêter »
+        if let Some(p) = self.m.pomo.as_mut() { p.pause(now); }
+        let end = match ev {
             pomodoro::Event::WorkDone { n, long, break_min } => {
                 let keep = self.m.pomo.take();
                 self.stop_run();
                 self.m.pomo = keep;
-                self.badge(Icon::Alarm, format!("Pomodoro n° {n} fini · pause {}{break_min} min", if long { "longue · " } else { "" }), pal().ok, 8.0);
+                design::PomoEnd::Work { n, break_min, long }
             }
-            pomodoro::Event::BreakDone => {
-                self.focus.start(now, None);
-                self.badge(Icon::Alarm, format!("Fin de la pause · on reprend {} min", self.cfg.pomodoro_min), pal().pink, 8.0);
-            }
-        }
+            pomodoro::Event::BreakDone => design::PomoEnd::Break,
+        };
+        self.m.pomo_end = Some((end, Instant::now()));
+        if !self.busy() && !matches!(self.view, View::Ask | View::Meeting | View::Reminder) { self.view = View::PomoEnd; self.ring(); }
     }
     /// Repliée pendant la pause du Pomodoro : tomate, « Pause », compte à rebours et anneau.
     pub(crate) fn pomo_collapsed(&self, ui: &mut egui::Ui) -> bool {
@@ -259,22 +270,7 @@ impl App {
 
     // ---------- survol : troisième rangée ----------
 
-    pub(crate) fn tools_row2(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let rn = self.m.reminders.items.len();
-            if tool_chip(ui, Icon::Alarm, &if rn > 0 { format!("Rappels · {rn}") } else { "Rappel".into() }).clicked() { self.view = View::Remind; self.want_focus = true; }
-            let pomo = if self.m.pomo.is_some() { "Arrêter Pomodoro" } else { "Pomodoro" };
-            if tool_chip(ui, Icon::Tomato, pomo).clicked() { if self.m.pomo.is_some() { self.pomo_stop(); } else { self.pomo_start(); } }
-            if tool_chip(ui, Icon::Chart, "Bilan").clicked() { self.view = View::Summary; }
-            if tool_chip(ui, Icon::Gear, "").clicked() { self.view = View::Settings; self.m.vpn_edit = self.cfg.vpn_check.clone(); }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (txt, col) = self.vpn_text();
-                if !txt.is_empty() { ui.label(RichText::new(txt).font(reg(11.5)).color(col)); }
-            });
-        });
-    }
-    fn vpn_text(&self) -> (String, Color32) {
+    pub(crate) fn vpn_text(&self) -> (String, Color32) {
         let reach = self.m.reach.lock().unwrap().clone().filter(|(s, _)| *s == self.cfg.vpn_check.trim());
         let host = |s: &str| s.split('.').next().unwrap_or(s).to_string();
         match (self.cfg.vpn, self.m.vpn.is_empty(), reach) {
@@ -568,7 +564,7 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         true
     }
-    fn pomo_toggle_pause(&mut self) {
+    pub(crate) fn pomo_toggle_pause(&mut self) {
         let n = now_ms();
         let Some(p) = self.m.pomo.as_mut() else { return };
         if p.paused.is_some() {
