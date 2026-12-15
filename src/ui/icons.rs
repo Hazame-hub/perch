@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon { Alarm, Play, Pause, Next, Prev, Edit, List, Break, Check, Circle, Stop, Calendar, Target, Note, Clip, Back, Close,
     Volume, Mute, Sun, Mic, MicOff, Cam, File, Terminal, Mirror, Download, Bell, Headset,
-    Bolt, Gear, Lock, Chart, Tomato, Plus }
+    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset }
 
 fn tri(p: &egui::Painter, a: Pos2, b: Pos2, c: Pos2, col: Color32) {
     p.add(Shape::convex_polygon(vec![a, b, c], col, Stroke::NONE));
@@ -168,6 +168,15 @@ pub fn paint(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             let k = Stroke::new(0.13 * s, col);
             p.line_segment([c - vec2(0.36 * s, 0.0), c + vec2(0.36 * s, 0.0)], k);
             p.line_segment([c - vec2(0.0, 0.36 * s), c + vec2(0.0, 0.36 * s)], k);
+        }
+        Icon::Reset => {
+            // flèche circulaire : arc de 300° qui finit par une pointe
+            let (rad, k) = (0.32 * s, Stroke::new(0.10 * s, col));
+            let pts: Vec<egui::Pos2> = (0..=24).map(|i| { let a = -1.2 + i as f32 / 24.0 * 5.2; c + vec2(a.cos(), a.sin()) * rad }).collect();
+            p.add(egui::Shape::line(pts, k));
+            let a = -1.2f32;
+            let tip = c + vec2(a.cos(), a.sin()) * rad;
+            p.add(egui::Shape::convex_polygon(vec![tip + vec2(-0.20 * s, -0.02 * s), tip + vec2(0.06 * s, -0.18 * s), tip + vec2(0.06 * s, 0.16 * s)], col, Stroke::NONE));
         }
         Icon::Stop => { p.rect_filled(Rect::from_center_size(c, vec2(0.56 * s, 0.56 * s)), 0.10 * s, col); }
         Icon::Calendar => {

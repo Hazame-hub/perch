@@ -41,8 +41,11 @@ pub(crate) struct More {
     pub measured: Option<(View, f32)>,
     /// Fin de phase du Pomodoro en attente de réponse.
     pub pomo_end: Option<(design::PomoEnd, Instant)>,
-    /// Onglet Minuteur : mode choisi avant de démarrer (0 Pomodoro, 1 50 min, 2 libre).
+    /// Onglet Minuteur : mode choisi avant de démarrer (0 Pomodoro, 1 minuteur, 2 libre).
     pub timer_mode: u8,
+    /// Durée du minuteur choisie sur la règle (minutes) et position pendant qu'on la fait glisser.
+    pub timer_min: u32,
+    pub timer_drag: Option<f32>,
     /// Dernier VS Code / code-server vu au premier plan, avec la clé tirée de sa branche, et quand.
     pub ide: Option<(Ide, Option<String>, i64)>,
     /// Temps passé dans l'éditeur sans mode travail (pour la proposition « Commencer ? »).
@@ -88,6 +91,8 @@ impl More {
             measured: None,
             pomo_end: None,
             timer_mode: 0,
+            timer_min: 50,
+            timer_drag: None,
             ide: None,
             code_ms: 0,
             nudge: None,
@@ -703,3 +708,13 @@ impl App {
     }
 }
 
+
+impl App {
+    /// Durée choisie sur la règle : la durée du Pomodoro (enregistrée) ou celle du minuteur.
+    pub(crate) fn set_timer_min(&mut self, mode: u8, m: u32) {
+        let m = m.clamp(1, 120);
+        if mode == 0 {
+            if self.cfg.pomodoro_min != m { self.cfg.pomodoro_min = m; let _ = self.cfg.save(&data_dir().join("config.json")); }
+        } else { self.m.timer_min = m; }
+    }
+}

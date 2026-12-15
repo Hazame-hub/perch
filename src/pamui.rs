@@ -1,0 +1,219 @@
+//! CyberArk (pamssh) dans l'encoche : état de la clé SSH, « Obtenir une clé », serveurs à ouvrir, « Déconnecter ».
+//! Perch ne lit que `pamssh status --json` (aucun secret) ; le mot de passe et le MFA se tapent dans la fenêtre
+//! de terminal que pamssh ouvre lui-même.
+use super::*;
+use perch::worklog::pam::{self, Status};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use design::card;
+
+#[derive(Default)]
+pub(crate) struct PamSt { pub st: Option<Status>, pub err: Option<String> }
+
+/// Comment lancer pamssh : `pamssh.exe` du PATH, sinon `py -m pamssh.cli`.
+#[derive(Clone)]
+struct Cmd { exe: std::path::PathBuf, pre: Vec<&'static str> }
+
+pub(crate) struct Pam {
+    pub st: Arc<Mutex<PamSt>>,
+    kick: Arc<AtomicBool>,
+    cmd: Arc<Mutex<Option<Cmd>>>,
+    pub msg: Arc<Mutex<Option<(bool, String)>>>,
+    warned: i64,
+}
+
+fn which(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
+}
+
+/// Lance pamssh sans fenêtre (30 s au plus) : (code de retour, sortie).
+fn run(c: &Cmd, args: &[&str]) -> Result<(i32, String, String), String> {
+    let mut p = std::process::Command::new(&c.exe);
+    p.args(&c.pre).args(args).env("PYTHONIOENCODING", "utf-8")
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; p.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+    let mut child = p.spawn().map_err(|e| format!("pamssh : {e}"))?;
+    let t0 = Instant::now();
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        if t0.elapsed() > Duration::from_secs(30) { let _ = child.kill(); return Err("pamssh : pas de réponse".into()); }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let o = child.wait_with_output().map_err(|e| e.to_string())?;
+    Ok((o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()))
+}
+
+fn first_line(s: &str) -> String { s.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| short(l, 80)).unwrap_or_else(|| "erreur".into()) }
+
+impl Pam {
+    pub fn start(ctx: &egui::Context) -> Pam {
+        let p = Pam { st: Default::default(), kick: Arc::new(AtomicBool::new(true)), cmd: Default::default(), msg: Default::default(), warned: 0 };
+        let (st, kick, cmd, ctx) = (p.st.clone(), p.kick.clone(), p.cmd.clone(), ctx.clone());
+        let _ = std::thread::Builder::new().name("perch-pamssh".into()).spawn(move || {
+            // pamssh installé ? (pamssh.exe, sinon le module Python) ; rien ne s'affiche s'il ne l'est pas
+            let exe = if cfg!(windows) { "pamssh.exe" } else { "pamssh" };
+            let mut cands: Vec<Cmd> = Vec::new();
+            if let Some(e) = which(exe) { cands.push(Cmd { exe: e, pre: vec![] }); }
+            for py in if cfg!(windows) { ["py.exe", "python.exe"] } else { ["python3", "python"] } {
+                if let Some(e) = which(py) { cands.push(Cmd { exe: e, pre: vec!["-m", "pamssh.cli"] }); break; }
+            }
+            let mut found: Option<Cmd> = None;
+            let mut last = Instant::now() - Duration::from_secs(3600);
+            let mut tries = 0;
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let due = kick.swap(false, Ordering::SeqCst) || last.elapsed() >= Duration::from_secs(60);
+                if !due { continue; }
+                last = Instant::now();
+                if found.is_none() {
+                    // on cherche au démarrage puis toutes les 10 min (installation en cours de journée)
+                    if tries > 0 && tries % 10 != 0 { tries += 1; continue; }
+                    tries += 1;
+                    for c in &cands {
+                        if let Ok((_, out, _)) = run(c, &["status", "--json"]) && pam::parse_status(&out).is_some() { found = Some(c.clone()); break; }
+                    }
+                    let Some(c) = &found else { continue };
+                    *cmd.lock().unwrap() = Some(c.clone());
+                }
+                let Some(c) = &found else { continue };
+                let r = run(c, &["status", "--json"]);
+                let mut g = st.lock().unwrap();
+                match r {
+                    Ok((_, out, err)) => match pam::parse_status(&out) { Some(s) => { g.st = Some(s); g.err = None; } None => g.err = Some(first_line(&err)) },
+                    Err(e) => g.err = Some(e),
+                }
+                ctx.request_repaint();
+            }
+        });
+        p
+    }
+    pub fn status(&self) -> Option<Status> { self.st.lock().unwrap().st.clone() }
+
+    /// Lance `pamssh <args>` dans un fil ; relit l'état juste après (et encore 8 s plus tard, le temps du MFA).
+    pub fn act(&self, args: Vec<String>, ok_text: String) {
+        let Some(c) = self.cmd.lock().unwrap().clone() else { return };
+        let (kick, msg) = (self.kick.clone(), self.msg.clone());
+        let _ = std::thread::spawn(move || {
+            let a: Vec<&str> = args.iter().map(String::as_str).collect();
+            let r = run(&c, &a);
+            *msg.lock().unwrap() = Some(match r {
+                Ok((0, _, _)) => (true, ok_text),
+                Ok((_, out, err)) => (false, format!("pamssh · {}", first_line(if err.trim().is_empty() { &out } else { &err }))),
+                Err(e) => (false, e),
+            });
+            kick.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(8));
+            kick.store(true, Ordering::SeqCst);
+        });
+    }
+}
+
+fn left(ms: i64) -> String {
+    let m = (ms / 60_000).max(0);
+    if m >= 60 { format!("{} h {:02}", m / 60, m % 60) } else { format!("{m} min") }
+}
+
+impl App {
+    /// Résultats des commandes + alerte 15 min avant la fin de la clé (une fois par clé).
+    pub(crate) fn pam_tick(&mut self) {
+        let msg = self.pam.msg.lock().unwrap().take();
+        if let Some((ok, t)) = msg { self.island(Icon::Terminal, t, if ok { pal().ok } else { pal().warn }); }
+        let Some(s) = self.pam.status() else { return };
+        let n = now_ms();
+        if s.valid && let Some(e) = s.expires && e > n && e - n <= 15 * 60_000 && self.pam.warned != e {
+            self.pam.warned = e;
+            self.badge(Icon::Terminal, format!("Clé CyberArk · expire à {} · survole pour la renouveler", hm(e)), pal().warn, 9.0);
+        }
+    }
+
+    pub(crate) fn pam_key(&mut self) { self.pam.act(vec!["open".into(), "--key".into()], tr("CyberArk · tape ton mot de passe et le MFA dans le terminal")); }
+    pub(crate) fn pam_open(&mut self, alias: &str) {
+        if !pam::alias_ok(alias) { return; }
+        self.pam.act(vec!["open".into(), alias.into()], format!("{} · {alias}", tr("Connexion")));
+    }
+    pub(crate) fn pam_disconnect(&mut self, alias: Option<&str>) {
+        let mut a = vec!["disconnect".to_string()];
+        if let Some(x) = alias { if !pam::alias_ok(x) { return; } a.push(x.into()); }
+        let t = match alias { Some(x) => format!("{} · {x}", tr("Déconnecté")), None => tr("CyberArk · sessions fermées, clé retirée") };
+        self.pam.act(a, t);
+    }
+
+    /// Carte de l'accueil (seulement si pamssh est installé et configuré).
+    pub(crate) fn pam_card(&mut self, ui: &mut egui::Ui) {
+        let Some(s) = self.pam.status() else { return };
+        let n = now_ms();
+        let (mut key, mut disc) = (false, false);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (col, text, sub) = match (s.agent, s.valid, s.expires) {
+                    (false, _, _) => (pal().over, tr("ssh-agent arrêté"), String::new()),
+                    (_, true, Some(e)) => (if e - n < 15 * 60_000 { pal().warn } else { pal().ok }, format!("{} · {}", tr("Clé valide"), left(e - n)), format!("{} {}", tr("jusqu'à"), hm(e))),
+                    (_, true, None) => (pal().ok, tr("Clé valide"), String::new()),
+                    (_, false, _) if s.loaded => (pal().warn, tr("Clé expirée"), String::new()),
+                    _ => (FAINT, tr("Pas de clé"), String::new()),
+                };
+                let k = s.sessions.len();
+                let sub = [sub, if k > 0 { format!("{k} {}", tr(if k > 1 { "sessions ouvertes" } else { "session ouverte" })) } else { String::new() }]
+                    .into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+                let (d, _) = ui.allocate_exact_size(vec2(10.0, 30.0), egui::Sense::hover());
+                ui.painter().circle_filled(d.center(), 4.0, col);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(rt(format!("CyberArk · {text}")).font(bold(13.5)));
+                    let l = ui.label(rt(if sub.is_empty() { tr("clé SSH pour PSM") } else { sub }).font(reg(12.0)).color(SUB));
+                    if k > 0 { l.on_hover_text(s.sessions.iter().map(|x| x.alias.as_str()).collect::<Vec<_>>().join(", ")); }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if (s.loaded || k > 0) && pill(ui, "Déconnecter", false, true).hover_tr("Ferme les sessions SSH CyberArk et retire la clé de ssh-agent").clicked() { disc = true; }
+                    let label = if s.valid { "Renouveler" } else { "Obtenir une clé" };
+                    if pill(ui, label, !s.valid, s.agent).hover_tr("Ouvre un terminal : mot de passe puis MFA, rien ne passe par Perch").clicked() { key = true; }
+                });
+            });
+            if let Some(e) = self.pam.st.lock().unwrap().err.clone() { ui.label(rt(short(&e, 80)).font(reg(11.5)).color(pal().warn)); }
+        });
+        if key { self.pam_key(); }
+        if disc { self.pam_disconnect(None); }
+    }
+
+    /// Lanceur : serveurs pamssh correspondant à la recherche (un clic ouvre, ✕ déconnecte ce serveur).
+    pub(crate) fn pam_hosts(&mut self, ui: &mut egui::Ui, hit: &dyn Fn(&str) -> bool) {
+        let Some(s) = self.pam.status() else { return };
+        let hosts: Vec<_> = s.hosts.iter().filter(|h| hit(&h.alias) || hit(&h.target)).take(40).cloned().collect();
+        if hosts.is_empty() { return; }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(rt("Serveurs CyberArk").font(bold(12.0)).color(SUB));
+            if !s.valid { ui.label(rt("· le MFA sera demandé à l'ouverture").font(reg(11.5)).color(FAINT)); }
+        });
+        let (mut open, mut close) = (None, None);
+        for h in &hosts {
+            let on = s.connected(&h.alias);
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::click());
+            let p = ui.painter();
+            if resp.hovered() { p.rect_filled(r, 8.0, Color32::from_white_alpha(10)); }
+            p.circle_filled(egui::pos2(r.left() + 10.0, r.center().y), 3.5, if on { pal().ok } else { Color32::from_white_alpha(40) });
+            let g = p.layout_no_wrap(h.alias.clone(), bold(13.0), INK);
+            let gw = g.size().x;
+            p.galley(egui::pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, INK);
+            let sub = if h.account.is_empty() { h.target.clone() } else { format!("{} · {}", h.account, h.target) };
+            p.text(egui::pos2(r.left() + 34.0 + gw, r.center().y), egui::Align2::LEFT_CENTER, short(&sub, 50), egui::FontId::monospace(11.5), FAINT);
+            let right = if on { tr("connecté") } else if resp.hovered() { tr("Ouvrir") } else { String::new() };
+            let x = r.right() - if on { 34.0 } else { 10.0 };
+            p.text(egui::pos2(x, r.center().y), egui::Align2::RIGHT_CENTER, right, reg(12.0), if on { pal().ok } else { SUB });
+            if on {
+                let b = Rect::from_center_size(egui::pos2(r.right() - 14.0, r.center().y), vec2(22.0, 22.0));
+                let br = ui.interact(b, ui.scope_id().with(("pam-x", &h.alias)), egui::Sense::click()).hover_tr("Fermer cette session");
+                if br.hovered() { ui.painter().rect_filled(b, 6.0, Color32::from_white_alpha(18)); }
+                icons::paint(ui.painter(), b.shrink(6.0), Icon::Close, if br.hovered() { pal().over } else { SUB });
+                if br.clicked() { close = Some(h.alias.clone()); continue; }
+            }
+            if resp.clicked() { open = Some(h.alias.clone()); }
+        }
+        if let Some(a) = open { self.pam_open(&a); }
+        if let Some(a) = close { self.pam_disconnect(Some(&a)); }
+    }
+
+    pub(crate) fn pam_hosts_h(&self) -> f32 {
+        self.pam.status().map(|s| { let k = s.hosts.len().min(40); if k == 0 { 0.0 } else { 26.0 + 28.0 * k as f32 } }).unwrap_or(0.0)
+    }
+}

@@ -151,7 +151,7 @@ impl App {
         }
         if !self.x.progress.active().is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
         if let Some(d) = self.x.demo.take() {
-            if d == "pomo" { self.demo_pomo(); } else { self.demo_alert(d == "reunion"); }
+            if d == "pomo" { self.demo_pomo(); } else if d == "timer" { self.focus.set_current("ABC-123 Écran de connexion"); self.start_run(Some(25)); } else { self.demo_alert(d == "reunion"); }
         }
         self.weather_refresh();
         self.lyrics_refresh();
@@ -447,7 +447,7 @@ impl App {
     }
 
     pub(crate) fn launcher_view(&mut self, ui: &mut egui::Ui) {
-        self.header(ui, "Lanceur", "scripts et dernières commandes PowerShell");
+        self.header(ui, "Lanceur", "scripts, serveurs et dernières commandes");
         ui.add_space(6.0);
         let r = ui.add(egui::TextEdit::singleline(&mut self.x.launch_q).hint_text(rt("Rechercher un script ou une commande…").color(FAINT))
             .font(reg(14.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
@@ -470,7 +470,7 @@ impl App {
             }
         }
         egui::ScrollArea::vertical().id_salt("lanceur").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
-            if scripts.is_empty() && cmds.is_empty() {
+            if scripts.is_empty() && cmds.is_empty() && self.pam_hosts_h() == 0.0 {
                 ui.add_space(10.0);
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
@@ -499,6 +499,7 @@ impl App {
                     ui.add_space(4.0);
                 }
             }
+            self.pam_hosts(ui, &hit);
             if !cmds.is_empty() {
                 ui.add_space(4.0);
                 ui.label(rt("Dernières commandes").font(bold(12.0)).color(SUB));
@@ -580,7 +581,7 @@ impl App {
     pub(crate) fn launcher_h(&self) -> f32 {
         let (a, b) = (self.cfg.scripts.len(), self.x.cmds.len().min(30));
         let rows = a.div_ceil(3) as f32 * 62.0 + b as f32 * 30.0 + if a > 0 { 22.0 } else { 0.0 } + if b > 0 { 26.0 } else { 0.0 };
-        128.0 + rows.clamp(60.0, 320.0)
+        128.0 + (rows + self.pam_hosts_h()).clamp(60.0, 320.0)
     }
 
     pub(crate) fn mirror_view(&mut self, ui: &mut egui::Ui) {

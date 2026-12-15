@@ -62,7 +62,18 @@ Settings → « Interface en anglais » switches the whole notch to English (opt
 
 ## Coder
 
-Réglages → Coder : adresse `https://…` de l'instance et un jeton (`coder tokens create`). Le jeton est chiffré par Windows (DPAPI, lié à ton compte Windows) avant d'être écrit dans `config.json`, n'est jamais affiché et n'est envoyé qu'à cette adresse. L'accueil montre tes espaces (en marche, heure d'arrêt) avec « +1 h » ; 15 min avant un arrêt automatique, l'encoche prévient.
+Si le CLI Coder est déjà connecté sur le PC (`coder login`, ou celui que télécharge l'extension Coder de VS Code),
+Perch l'utilise tout seul : rien à configurer, et Perch ne lit jamais sa session (il lance `coder list -o json` et
+`coder schedule extend` sans fenêtre). Sinon : Réglages → Coder, adresse https + jeton API (chiffré par Windows).
+La carte de l'accueil montre les espaces, leur heure d'arrêt et un bouton « +1 h » ; alerte 15 min avant l'arrêt.
+
+## Clés SSH CyberArk (pamssh)
+
+Si pamssh est installé (`pamssh` dans le PATH, ou `py -m pamssh.cli`), l'accueil montre l'état de la
+clé SSH (valide, jusqu'à quelle heure, sessions ouvertes) avec « Obtenir une clé » / « Renouveler » et « Déconnecter »
+(ferme les sessions et retire la clé de ssh-agent). Le Lanceur liste les serveurs : un clic ouvre la session, ✕ la ferme.
+Alerte 15 min avant l'expiration. Perch ne lit que `pamssh status --json` : le mot de passe et le MFA se tapent dans
+le terminal que pamssh ouvre, ils ne passent jamais par Perch.
 
 ## Revue de fin de journée
 
