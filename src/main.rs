@@ -9,6 +9,7 @@ mod region;
 mod ui;
 mod extras;
 mod more;
+mod design;
 
 use chrono::{Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -88,7 +89,7 @@ fn fonts(ctx: &egui::Context) {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum View { Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder }
+enum View { Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder, Timer, PomoEnd }
 
 /// Message dans l'encoche repliée. Avec une icône, c'est une « action » façon île dynamique : l'encoche se
 /// rétracte en pastille, un badge rond surgit avec un rebond, puis le texte glisse à côté.
@@ -368,14 +369,19 @@ impl App {
     fn task_label(t: &Task) -> String { if t.key.starts_with('@') { t.summary.clone() } else { format!("{} {}", t.key, t.summary) } }
 
     fn target(&self, ctx: &egui::Context) -> Vec2 {
+        let t = self.target_inner(ctx);
+        // les onglets (sauf Accueil et Minuteur, déjà mesurés) ont la barre d'onglets en plus
+        if design::is_tab(self.view) && !matches!(self.view, View::Peek | View::Timer) { vec2(t.x.max(540.0), t.y + design::TAB_H) } else { t }
+    }
+    fn target_inner(&self, ctx: &egui::Context) -> Vec2 {
         let media = self.music().is_some();
         match self.view {
             View::Ask => vec2(580.0, 144.0 + self.ask_below),
             View::Tasks => vec2(480.0, 84.0 + 30.0 * self.planned().len().clamp(1, 7) as f32),
             View::Peek => {
                 let meeting = self.plans.next_meeting(now_ms()).is_some_and(|m| m.start - now_ms() < 12 * 3_600_000);
-                let lyr = self.lyric_h(self.music().as_ref());
-                vec2(500.0, 24.0 + 50.0 + if meeting { 50.0 } else { 0.0 } + if media { 160.0 + lyr } else { 0.0 } + 56.0 + 44.0 + 40.0 + 40.0 + self.call_row_h())
+                let est = 24.0 + 50.0 + if meeting { 50.0 } else { 0.0 } + if media { 180.0 } else { 0.0 } + 300.0;
+                vec2(540.0, self.measured(View::Peek, est))
             }
             View::Meeting => vec2(470.0, 104.0),
             View::Notes => vec2(500.0, 116.0 + 30.0 * self.notes.list().len().min(5) as f32),
@@ -394,6 +400,8 @@ impl App {
             View::Summary => vec2(520.0, self.summary_h()),
             View::NewTask => vec2(560.0, self.new_task_h()),
             View::Reminder => vec2(470.0, 104.0),
+            View::Timer => vec2(560.0, self.measured(View::Timer, 240.0)),
+            View::PomoEnd => vec2(500.0, 104.0),
             View::Collapsed if self.hud().is_some() => vec2(300.0, 36.0),
             View::Collapsed => match &self.toast {
                 Some(t) if t.icon.is_some() => {
@@ -404,7 +412,7 @@ impl App {
                     let w = ctx.fonts_mut(|f| f.layout_no_wrap(t.text.clone(), reg(13.5), INK).size().x);
                     vec2((w + 70.0).clamp(220.0, 620.0), 38.0)
                 }
-                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.in_call() || !self.x.progress.active().is_empty() => vec2(320.0, 34.0),
+                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.in_call() || !self.x.progress.active().is_empty() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
                 None => vec2(if media { 250.0 } else { 220.0 }, 34.0),
             },
         }
@@ -590,7 +598,7 @@ impl eframe::App for App {
         } else {
             self.hover_since = None;
             let dragging = ctx.input(|i| !i.raw.hovered_files.is_empty());
-            if (matches!(self.view, View::Peek | View::Agenda | View::Mirror | View::Settings) || (self.view == View::Summary && self.entered)
+            if (matches!(self.view, View::Peek | View::Timer | View::Agenda | View::Mirror | View::Settings) || (self.view == View::Summary && self.entered)
                 || (self.view == View::Remind && self.m.remind_text.is_empty()) || (self.view == View::Shelf && !dragging) || (self.view == View::Launcher && self.x.launch_q.is_empty())
                 || (self.view == View::Clips && !self.clips.has_target() && self.clip_q.is_empty())) && !self.x.hidden
                 && (self.entered || self.shown.1.elapsed() > Duration::from_millis(2500)) {
@@ -608,6 +616,7 @@ impl eframe::App for App {
         }
 
         self.gestures(root, shape, inside);
+        self.tab_keys(&ctx, inside);
         paint_notch(root.painter(), shape);
         self.attention_outline(root.painter(), shape, 1.0);
 
@@ -621,10 +630,15 @@ impl eframe::App for App {
         let mut child = root.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_opacity(settle * settle);
         child.set_clip_rect(shape);
-        if settle > 0.05 {
+        let measure = matches!(self.view, View::Peek | View::Timer);
+        if settle > 0.05 || measure {
+            let top = child.cursor().top();
+            if design::is_tab(self.view) { self.tab_strip(&mut child); }
             match self.view {
                 View::Collapsed => self.collapsed(&mut child),
-                View::Peek => self.peek(&mut child),
+                View::Peek => self.home(&mut child),
+                View::Timer => self.timer_tab(&mut child),
+                View::PomoEnd => self.pomo_end_view(&mut child),
                 View::Ask => self.ask(&mut child),
                 View::Tasks => self.tasks(&mut child),
                 View::Meeting => self.meeting(&mut child),
@@ -640,6 +654,7 @@ impl eframe::App for App {
                 View::NewTask => self.new_task_view(&mut child),
                 View::Reminder => self.reminder_view(&mut child),
             }
+            if measure { self.m.measured = Some((self.view, child.min_rect().bottom() - top)); }
         }
         self.inline_toast(&ctx, shape);
 
@@ -690,6 +705,16 @@ impl App {
             });
             return;
         }
+        if let Some(r) = self.paint_minis(ui) {
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)));
+            self.collapsed_main(&mut c);
+            return;
+        }
+        self.collapsed_main(ui);
+    }
+
+    /// Activité principale de l'encoche repliée.
+    fn collapsed_main(&mut self, ui: &mut egui::Ui) {
         if self.call_collapsed(ui) { return; }
         if self.pomo_collapsed(ui) { return; }
         if let Some(r) = self.focus.run.clone() {
@@ -708,10 +733,13 @@ impl App {
             let until = (m.start - now_ms()) / 60_000;
             ui.horizontal_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
-                icons::paint(ui.painter(), r, Icon::Calendar, pal().accent);
+                let n = now_ms();
+                // pendant la réunion, un anneau se remplit au fil du temps
+                if m.start <= n { design::meeting_ring(ui.painter(), r.center(), 6.5, (n - m.start) as f32 / (m.end - m.start).max(1) as f32); }
+                else { icons::paint(ui.painter(), r, Icon::Calendar, pal().accent); }
                 ui.label(RichText::new(short(&m.title, 24)).font(reg(13.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(if until > 0 { format!("dans {until} min") } else { "en cours".into() }).font(bold(12.5)).color(pal().accent));
+                    ui.label(RichText::new(if until > 0 { format!("dans {until} min") } else { format!("reste {} min", (m.end - n) / 60_000 + 1) }).font(bold(12.5)).color(pal().accent));
                 });
             });
             return;
@@ -819,69 +847,8 @@ impl App {
         });
     }
 
-    /// Prochaine réunion du jour.
-    fn meeting_row(&mut self, ui: &mut egui::Ui) {
-        let now = now_ms();
-        let Some(m) = self.plans.next_meeting(now).filter(|m| m.start - now < 12 * 3_600_000) else { return };
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());
-            icons::paint(ui.painter(), r, Icon::Calendar, pal().accent);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                let until = (m.start - now) / 60_000;
-                let when = if until <= 0 { "en cours".to_string() } else if until < 60 { format!("dans {until} min") } else { format!("dans {}h{:02}", until / 60, until % 60) };
-                ui.label(RichText::new(format!("{} – {} · {when}", hm(m.start), hm(m.end))).font(reg(11.5)).color(SUB));
-                ui.label(RichText::new(short(&m.title, 36)).font(bold(15.0)));
-            });
-            if let Some(url) = m.join.clone() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if pill(ui, "Rejoindre", true, true).clicked() { sys::open_url(&url); } });
-            }
-        });
-    }
 
-    fn peek(&mut self, ui: &mut egui::Ui) {
-        self.call_row(ui);
-        self.focus_block(ui);
-        self.meeting_row(ui);
-        ui.add_space(6.0);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
-        ui.painter().rect_filled(r, 0, Color32::from_rgb(26, 26, 30));
-        ui.add_space(6.0);
-        if let Some(m) = self.music() { self.media_block(ui, &m); }
-        self.worklog_block(ui, true);
-        ui.add_space(4.0);
-        let w = ui.available_width();
-        progress(ui, self.frac(), if self.paused() { FAINT } else { pal().accent }, w);
-        ui.add_space(8.0);
-        self.shelf(ui);
-        ui.add_space(6.0);
-        self.tools_row(ui);
-        ui.add_space(6.0);
-        self.tools_row2(ui);
-    }
 
-    /// Rangée d'outils en bas du survol : notes, presse-papiers, agenda.
-    fn shelf(&mut self, ui: &mut egui::Ui) {
-        let notes = self.notes.list().len();
-        let clips = self.clips.store.lock().unwrap().items.len();
-        let meets = self.agenda().len();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for (icon, label, n, view) in [(Icon::Note, "Notes", notes, View::Notes), (Icon::Clip, "Presse-papiers", clips, View::Clips), (Icon::Calendar, "Agenda", meets, View::Agenda)] {
-                let text = if n > 0 { format!("{label} · {n}") } else { label.to_string() };
-                if tool_chip(ui, icon, &text).clicked() { self.view = view; self.want_focus = true; self.clip_q.clear(); self.clip_sel = 0; self.clips.forget_target(); }
-            }
-            // liaison avec le planner : dernier passage de l'extension
-            let last = server::LAST_OK.load(std::sync::atomic::Ordering::Relaxed);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // juste un point : gris = jamais vu, vert = relié (< 3 min), orange = pas vu depuis un moment
-                let col = if last == 0 { FAINT } else if now_ms() - last < 3 * 60_000 { pal().ok } else { pal().warn };
-                let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
-                ui.painter().circle_filled(d.center(), 4.5, col);
-            });
-        });
-    }
 
     /// Réunions d'aujourd'hui (connues par le planner), dans l'ordre.
     fn agenda(&self) -> Vec<Meeting> {

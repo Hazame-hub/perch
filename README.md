@@ -42,6 +42,19 @@ Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'exte
 3. Pour qu'il démarre avec Windows : `Win + R` → `shell:startup` → colle un raccourci vers `perch.exe`.
 4. Dans le Worklog Planner : bouton **○ Notch** → *Activer* → *Tester*.
 
+## Nouveautés v0.8 (design)
+
+- **Survol en onglets** : Accueil · Minuteur · Agenda · Fichiers · Presse-papiers · Lanceur. La pastille de l'onglet glisse ;
+  **Ctrl+1…6** ou glisser à deux doigts sur l'encoche pour changer d'onglet (repliée, glisser change toujours de morceau).
+- **Accueil en cartes** : tâche et question, musique, Agenda (prochaine réunion), Infos (météo, CPU/RAM, VPN, point du
+  planner), puis Notes · Rappel · Bilan · Miroir · ⚙. L'encoche prend la hauteur exacte de son contenu.
+- **Onglet Minuteur** : grand anneau, Pomodoro / 50 min / libre, contrôles, temps saisi aujourd'hui.
+- **Fin de Pomodoro** : l'encoche s'ouvre et demande — *Prendre la pause / +5 min / Passer la pause*, puis à la fin de
+  la pause *Reprendre / +5 min de pause / Arrêter*.
+- **Plusieurs activités dans l'encoche repliée** : la principale à gauche, jusqu'à deux autres à droite (minuteur,
+  réunion, appel, téléchargement, musique), par ordre d'importance.
+- **Anneau de réunion** : pendant une réunion, un anneau se remplit et l'encoche affiche le temps restant.
+
 ## Nouveautés v0.7 (finitions)
 
 - **Plus de « réponds d'abord à une question »** : Pomodoro, minuteur ou « Choisir une tâche… » sans tâche ouvrent tout de
