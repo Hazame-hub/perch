@@ -10,7 +10,7 @@ use design::card;
 #[derive(Default)]
 pub(crate) struct PamSt { pub st: Option<Status>, pub err: Option<String> }
 
-/// Comment lancer pamssh : `pamssh.exe` du PATH, sinon `py -m pamssh.cli`.
+/// Comment lancer pamssh : `pamssh.exe` du PATH, puis %LOCALAPPDATA%\Programs\pamssh, sinon `py -m pamssh.cli` (ancienne version Python).
 #[derive(Clone)]
 struct Cmd { exe: std::path::PathBuf, pre: Vec<&'static str> }
 
@@ -54,6 +54,11 @@ impl Pam {
             let exe = if cfg!(windows) { "pamssh.exe" } else { "pamssh" };
             let mut cands: Vec<Cmd> = Vec::new();
             if let Some(e) = which(exe) { cands.push(Cmd { exe: e, pre: vec![] }); }
+            // emplacement conseillé par le README de pamssh (version Rust, un seul .exe)
+            if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+                let e = std::path::PathBuf::from(l).join("Programs").join("pamssh").join(exe);
+                if e.is_file() { cands.push(Cmd { exe: e, pre: vec![] }); }
+            }
             for py in if cfg!(windows) { ["py.exe", "python.exe"] } else { ["python3", "python"] } {
                 if let Some(e) = which(py) { cands.push(Cmd { exe: e, pre: vec!["-m", "pamssh.cli"] }); break; }
             }

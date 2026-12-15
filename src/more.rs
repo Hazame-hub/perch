@@ -54,6 +54,11 @@ pub(crate) struct More {
     pub dnd_min: u32,
     /// Fin de journée : minutes à enregistrer sur la tâche (None = le reste de l'objectif du jour).
     pub eod_min: Option<u32>,
+    /// Animations : clic sur le café, confettis de l'objectif du jour, rappel d'étirement (ms du dernier).
+    pub coffee_click: Option<Instant>,
+    pub confetti: Option<Instant>,
+    pub stretch_at: i64,
+    born: Instant,
     /// Dernier VS Code / code-server vu au premier plan, avec la clé tirée de sa branche, et quand.
     pub ide: Option<(Ide, Option<String>, i64)>,
     /// Temps passé dans l'éditeur sans mode travail (pour la proposition « Commencer ? »).
@@ -68,6 +73,8 @@ pub(crate) struct More {
 pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work }
 
 impl More {
+    /// Horloge des animations (secondes depuis le lancement).
+    pub fn anim_t(&self) -> f32 { self.born.elapsed().as_secs_f32() }
     pub fn new(cfg: &Config, dir: &std::path::Path, clips_last: u64) -> More {
         let shots = winx::screenshot_dirs().iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path())).collect();
         More {
@@ -105,6 +112,10 @@ impl More {
             dnd_until: 0,
             dnd_min: 60,
             eod_min: None,
+            coffee_click: None,
+            confetti: None,
+            stretch_at: 0,
+            born: Instant::now(),
             timer_drag: None,
             ide: None,
             code_ms: 0,
@@ -236,7 +247,28 @@ impl App {
     }
 
     /// Une saisie vient d'être enregistrée : elle va aussi au journal du bilan.
-    pub(crate) fn logged(&mut self, a: i64, b: i64, t: &str) { self.m.journal.add(a, b, t); }
+    pub(crate) fn logged(&mut self, a: i64, b: i64, t: &str) {
+        let goal = self.cfg.day_goal_min.max(1) as i64;
+        let before = self.today_summary().1;
+        self.m.journal.add(a, b, t);
+        let after = self.today_summary().1;
+        // objectif du jour franchi : confettis
+        if before < goal && after >= goal {
+            self.m.confetti = Some(Instant::now());
+            self.badge(Icon::Check, format!("Objectif du jour atteint · {}", dur(after * 60)), pal().ok, 6.0);
+        }
+    }
+
+    /// Toutes les 90 min de travail sans pause (hors Pomodoro, qui a les siennes) : le bonhomme qui s'étire.
+    pub(crate) fn stretch_tick(&mut self) {
+        let now = now_ms();
+        if !self.working || self.paused() || self.m.pomo.is_some() { self.m.stretch_at = 0; return; }
+        if self.m.stretch_at == 0 { self.m.stretch_at = now; return; }
+        if now - self.m.stretch_at >= 90 * 60_000 {
+            self.m.stretch_at = now;
+            self.badge(Icon::Stretch, "1 h 30 sans pause · lève-toi et étire-toi", pal().pink, 9.0);
+        }
+    }
 
     pub(crate) fn today_summary(&self) -> (Vec<(String, i64)>, i64) {
         let n = now_ms();
@@ -480,8 +512,9 @@ impl App {
         let running = self.focus.run.as_ref().map(|_| self.focus.elapsed_ms(now_ms()) / 60_000).unwrap_or(0);
         let left = ((goal - total - running).max(0) as u32 / 15) * 15;
         let mut v = self.m.eod_min.unwrap_or(left.max(15));
-        ui.add_space(8.0);
-        design::card(ui, |ui| {
+        ui.add_space(10.0);
+        // directement sur le fond noir, comme le minuteur (pas de carte grise derrière la règle)
+        ui.scope(|ui| {
             ui.horizontal(|ui| {
                 ui.label(rt("Fin de journée").font(bold(12.0)).color(SUB));
                 ui.label(rt(format!("· {} {}", tr("il manque"), dur((goal - total - running).max(0) * 60))).font(reg(12.0)).color(FAINT));

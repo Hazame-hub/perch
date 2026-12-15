@@ -321,6 +321,14 @@ impl App {
         let mode = self.m.timer_mode.min(2);
         // 1. tâche (cliquable) et, à l'arrêt, le mode
         ui.horizontal(|ui| {
+            // pause du Pomodoro : un café qui fume (un clic fait tourbillonner la vapeur)
+            if self.m.pomo.as_ref().is_some_and(|p| matches!(p.phase, pomodoro::Phase::Break { .. })) {
+                let (r, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), egui::Sense::click());
+                if resp.clicked() { self.m.coffee_click = Some(Instant::now()); }
+                let sw = self.m.coffee_click.map(|c| (1.0 - c.elapsed().as_secs_f32() / 1.8).max(0.0)).unwrap_or(0.0);
+                ui::anim::coffee(ui.painter(), r, self.m.anim_t(), sw * sw, pal().ok);
+                ui.ctx().request_repaint_after(Duration::from_millis(33));
+            }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let l = ui.add(egui::Label::new(rt(if title.is_empty() { "Choisir une tâche…".to_string() } else { short(&title, 34) }).font(bold(16.0))
@@ -457,7 +465,9 @@ impl App {
             let hop = if beat < 1.0 { (beat * std::f32::consts::PI).sin() * 5.0 } else { 0.0 };
             if beat < 1.6 { let w = beat / 1.6; ui.painter().circle_stroke(r.center(), 18.0 + 12.0 * w, Stroke::new(2.0, col.gamma_multiply(0.7 * (1.0 - w)))); }
             ui.painter().circle_filled(r.center(), 18.0, col.gamma_multiply(0.2));
-            icons::paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, hop), vec2(24.0, 24.0)), Icon::Tomato, col);
+            // fin du travail : le bonhomme s'étire ; fin de la pause : la tomate rebondit
+            if work { ui::anim::stretch(ui.painter(), Rect::from_center_size(r.center(), vec2(32.0, 32.0)), age, col); }
+            else { icons::paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, hop), vec2(24.0, 24.0)), Icon::Tomato, col); }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let (a, b) = match end {

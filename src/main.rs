@@ -326,7 +326,7 @@ impl App {
         if self.focus.run.is_some() { self.sched.since = now; }
         if self.focus.goal_reached(now) {
             let g = self.focus.run.as_ref().and_then(|r| r.goal_min).unwrap_or(0);
-            self.badge(Icon::Break, format!("{g} min de concentration : pense à faire une pause"), pal().pink, 8.0);
+            self.badge(Icon::Stretch, format!("{g} min de concentration · lève-toi et étire-toi"), pal().pink, 9.0);
         }
         if let Some(m) = self.plans.next_meeting(now) {
             let until = m.start - now;
@@ -800,14 +800,18 @@ impl App {
                 p.circle_filled(r.center(), 13.0 * pop, color.gamma_multiply(0.22 + 0.1 * pop.min(1.0)));
                 match extras::ringing(age).filter(|_| icon == Icon::Alarm) {
                     Some((tilt, ring, _)) => icons::alarm(p, Rect::from_center_size(r.center(), vec2(21.0, 21.0) * pop), color, tilt, ring),
+                    // petites animations : le bonhomme s'étire, le café fume
+                    None if icon == Icon::Stretch => ui::anim::stretch(p, Rect::from_center_size(r.center(), vec2(24.0, 24.0) * pop), age, color),
+                    None if icon == Icon::Break => ui::anim::coffee(p, Rect::from_center_size(r.center(), vec2(22.0, 22.0) * pop), age, 0.0, color),
                     None => icons::paint(p, Rect::from_center_size(r.center(), vec2(14.0, 14.0) * pop), icon, color),
                 }
+                if icon == Icon::Check && self.m.confetti.is_some_and(|c| c.elapsed() < Duration::from_secs(20)) { ui::anim::confetti(&p.with_clip_rect(ui.ctx().content_rect()), r.center(), age - 0.2, &[pal().ok, pal().warn, pal().pink, pal().accent, design::peach()]); }
                 // texte : glisse de la gauche en fondu, juste après le badge
                 let k = smooth(((age - 0.32) / 0.35).clamp(0.0, 1.0));
                 ui.add_space(6.0 - 14.0 * (1.0 - k));
                 ui.scope(|ui| { ui.set_opacity(k); ui.label(rt(text).font(bold(14.0)).color(INK)); });
             });
-            if age < 1.3 || icon == Icon::Alarm { ui.ctx().request_repaint(); }
+            if age < 1.3 || matches!(icon, Icon::Alarm | Icon::Stretch | Icon::Break) || (icon == Icon::Check && self.m.confetti.is_some() && age < 2.0) { ui.ctx().request_repaint(); }
             return;
         }
         if let Some(t) = &self.toast {
@@ -948,7 +952,15 @@ impl App {
         let paused = self.paused();
         let n = self.planned().iter().filter(|t| !t.done).count();
         ui.horizontal(|ui| {
-            ring(ui, if compact { 22.0 } else { 34.0 }, self.frac(), if paused { FAINT } else { pal().accent });
+            if paused {
+                // en pause : un café qui fume ; un clic fait tourbillonner la vapeur
+                let d = if compact { 22.0 } else { 34.0 };
+                let (r, resp) = ui.allocate_exact_size(vec2(d, d), egui::Sense::click());
+                if resp.clicked() { self.m.coffee_click = Some(Instant::now()); }
+                let sw = self.m.coffee_click.map(|c| (1.0 - c.elapsed().as_secs_f32() / 1.8).max(0.0)).unwrap_or(0.0);
+                ui::anim::coffee(ui.painter(), r, self.m.anim_t(), sw * sw, pal().warn);
+                ui.ctx().request_repaint_after(Duration::from_millis(33));
+            } else { ring(ui, if compact { 22.0 } else { 34.0 }, self.frac(), pal().accent); }
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -978,7 +990,7 @@ impl App {
                     }
                 } else if icons::button(ui, Icon::Break, s, "Pause d'une heure").clicked() {
                     self.sched.paused_until = now_ms() + 3_600_000;
-                    self.island(Icon::Pause, format!("En pause · reprise à {}", hm(self.sched.paused_until)), pal().warn);
+                    self.island(Icon::Break, format!("En pause · reprise à {}", hm(self.sched.paused_until)), pal().warn);
                 }
                 if icons::button(ui, Icon::Edit, s, "Noter maintenant").clicked() { self.open_ask(now_ms()); }
                 if n > 0 && icons::button(ui, Icon::List, s, "Tâches prévues aujourd'hui").clicked() { self.view = View::Tasks; }

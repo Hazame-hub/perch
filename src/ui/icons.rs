@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon { Alarm, Play, Pause, Next, Prev, Edit, List, Break, Check, Circle, Stop, Calendar, Target, Note, Clip, Back, Close,
     Volume, Mute, Sun, Mic, MicOff, Cam, File, Terminal, Mirror, Download, Bell, Headset,
-    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset }
+    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset, Stretch }
 
 fn tri(p: &egui::Painter, a: Pos2, b: Pos2, c: Pos2, col: Color32) {
     p.add(Shape::convex_polygon(vec![a, b, c], col, Stroke::NONE));
@@ -169,6 +169,7 @@ pub fn paint(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.line_segment([c - vec2(0.36 * s, 0.0), c + vec2(0.36 * s, 0.0)], k);
             p.line_segment([c - vec2(0.0, 0.36 * s), c + vec2(0.0, 0.36 * s)], k);
         }
+        Icon::Stretch => super::anim::stretch(p, r, 1.4, col),
         Icon::Reset => {
             // flèche circulaire : arc de 300° qui finit par une pointe
             let (rad, k) = (0.32 * s, Stroke::new(0.10 * s, col));
