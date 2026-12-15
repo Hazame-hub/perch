@@ -126,6 +126,8 @@ struct App {
     hover_since: Option<Instant>,
     /// Question en attente (fin de période) : un rappel discret, elle s'ouvre au survol.
     ask_waiting: Option<i64>,
+    /// Mode travail : la question « sur quoi as-tu travaillé ? » ne tourne que quand il est lancé.
+    working: bool,
     /// La question ouverte vient du rappel et n'a pas été touchée : elle se replie si la souris s'en va.
     ask_soft: bool,
     /// Pendant une animation d'action, le survol ne rouvre pas l'encoche.
@@ -201,7 +203,7 @@ impl App {
         let last_pending = queue.pending().len();
         Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: View::Collapsed, ask_end: 0, text: String::new(), last_answer: String::new(), sugg_sel: 0, list_open: false, list_hidden: false, ask_below: 34.0, hotkey, x, m,
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
-               hover_since: None, ask_waiting: None, ask_soft: false, hold_peek: None, entered: false, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
+               hover_since: None, ask_waiting: None, working: work_state_load(), ask_soft: false, hold_peek: None, entered: false, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
                battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None, notes, note_text: String::new(), clips, clip_q: String::new(), clip_filter: ClipFilter::All, clip_sel: 0, thumbs: Default::default() }
     }
 
@@ -235,6 +237,22 @@ impl App {
     }
     fn toast(&mut self, text: impl Into<String>, color: Color32, secs: f32) {
         self.toast = Some(Toast { text: text.into(), color, until: Instant::now() + Duration::from_secs_f32(secs), icon: None, born: Instant::now() });
+    }
+    fn set_working(&mut self, on: bool) {
+        if on == self.working { return; }
+        let now = now_ms();
+        if on {
+            self.working = true;
+            self.sched.since = now; self.sched.paused_until = 0;
+            self.island(Icon::Play, format!("Mode travail lancé · question à {}", hm(self.next_at())), pal().accent);
+        } else {
+            // on demande ce qui a été fait depuis la dernière réponse avant d'arrêter (si ça vaut le coup)
+            let pending = self.ask_waiting.is_some() || now - self.sched.since >= 5 * 60_000;
+            self.working = false;
+            if pending { self.open_ask(now); } else { self.ask_waiting = None; self.sched.asking = false; }
+            self.island(Icon::Stop, "Mode travail arrêté · plus de question".to_string(), SUB);
+        }
+        work_state_save(self.working);
     }
     fn open_ask(&mut self, end: i64) {
         self.ask_end = end; self.sched.asking = true; self.view = View::Ask; self.want_focus = true; self.ask_waiting = None; self.ask_soft = false;
@@ -301,7 +319,9 @@ impl App {
         if self.view == View::Meeting && self.meeting_card.as_ref().is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(180)) { self.view = View::Collapsed; self.meeting_card = None; }
         let c = self.sctx();
         // pendant un appel, pas de clavier ni de souris n'est pas de l'absence : la période continue
-        let action = if self.in_call() { Action::Wait } else { self.sched.tick(&c) };
+        // hors mode travail : aucune question, la période repart de maintenant
+        if !self.working && !self.sched.asking { self.sched.since = now_ms(); }
+        let action = if self.in_call() || !self.working { Action::Wait } else { self.sched.tick(&c) };
         match action {
             Action::Wait => {}
             Action::Reset { from } => self.sched.since = from,
@@ -448,6 +468,16 @@ impl App {
 
 /// Forme de l'encoche : bloc noir collé au haut de l'écran, grands arrondis en bas, et deux « oreilles » concaves
 /// qui le raccordent au bord, comme s'il sortait de l'écran.
+/// Mode travail du jour (`work.json`) : relancé tout seul si Perch redémarre le même jour.
+fn work_state_load() -> bool {
+    std::fs::read_to_string(data_dir().join("work.json")).ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|v| v["on"].as_bool() == Some(true) && v["date"].as_str() == Some(today().as_str()))
+}
+fn work_state_save(on: bool) {
+    let _ = std::fs::write(data_dir().join("work.json"), serde_json::json!({ "date": today(), "on": on }).to_string());
+}
+
 fn notch_radius(r: Rect) -> f32 { (r.height() * 0.42).min(30.0).floor() }
 
 fn paint_notch(p: &egui::Painter, r: Rect) {
@@ -810,6 +840,21 @@ impl App {
 
     /// Bloc « question » : anneau, prochaine échéance, actions, barre fine.
     fn worklog_block(&mut self, ui: &mut egui::Ui, compact: bool) {
+        if !self.working {
+            ui.horizontal(|ui| {
+                ring(ui, if compact { 22.0 } else { 34.0 }, 0.0, FAINT);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new("Mode travail arrêté").font(bold(if compact { 13.5 } else { 16.0 })));
+                    ui.label(RichText::new("Aucune question tant que tu ne le lances pas").font(reg(12.5)).color(SUB));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if pill(ui, "▶  Lancer", true, true).on_hover_text(format!("Une question toutes les {} min sur les tickets travaillés", self.cfg.interval_min)).clicked() { self.set_working(true); }
+                });
+            });
+            return;
+        }
         let paused = self.paused();
         let n = self.planned().iter().filter(|t| !t.done).count();
         ui.horizontal(|ui| {
@@ -839,6 +884,7 @@ impl App {
                     self.sched.paused_until = now_ms() + 3_600_000;
                     self.island(Icon::Pause, format!("En pause · reprise à {}", hm(self.sched.paused_until)), pal().warn);
                 }
+                if icons::button(ui, Icon::Stop, s, "Arrêter le mode travail").clicked() { self.set_working(false); }
                 if n > 0 && icons::button(ui, Icon::List, s, "Tâches prévues aujourd'hui").clicked() { self.view = View::Tasks; }
                 if icons::button(ui, Icon::Edit, s, "Répondre maintenant").clicked() { self.open_ask(now_ms()); }
             });
