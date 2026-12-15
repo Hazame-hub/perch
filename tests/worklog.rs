@@ -128,7 +128,7 @@ fn config_bornee() {
 
 #[test]
 fn notes_et_presse_papiers() {
-    use perch::worklog::notes::{Clips, Notes, MAX_CLIPS};
+    use perch::worklog::notes::{ClipFilter, ClipStore, Notes, MAX_CLIPS};
     let d = tmp("notes");
     let n = Notes::open(d.join("notes.json"));
     n.add(1, "  appeler le support  ").unwrap();
@@ -140,13 +140,28 @@ fn notes_et_presse_papiers() {
     again.remove(l[1].id).unwrap();
     assert_eq!(Notes::open(d.join("notes.json")).list().len(), 1);
 
-    let mut c = Clips::default();
-    assert!(c.push("a\r\n"));
-    assert!(!c.push("a"));
-    assert!(!c.push("   "));
-    assert!(c.push("b"));
-    assert!(c.push("a"));
-    assert_eq!(c.items, ["a", "b"]);
-    for i in 0..20 { c.push(&i.to_string()); }
-    assert_eq!(c.items.len(), MAX_CLIPS);
+    let cd = d.join("clips");
+    let mut c = ClipStore::open(Some(cd.clone()));
+    assert!(c.push_text(1, "a\r\n"));
+    assert!(!c.push_text(2, "a"));
+    assert!(!c.push_text(2, "   "));
+    assert!(c.push_text(3, "b"));
+    assert!(c.push_text(4, "a"));
+    assert_eq!(c.view("", ClipFilter::All).iter().filter_map(|x| x.text().map(String::from)).collect::<Vec<_>>(), ["a", "b"]);
+    assert!(c.push_image(5, b"png", 4, 3, 42));
+    assert!(!c.push_image(6, b"png", 4, 3, 42));
+    let img = c.view("", ClipFilter::Images)[0].clone();
+    assert!(cd.join("img-3.png").exists());
+    let b = c.view("B", ClipFilter::Text)[0].id;
+    c.set_pinned(b, true);
+    for i in 0..80 { c.push_text(10 + i, &format!("t{i}")); }
+    assert_eq!(c.items.len(), MAX_CLIPS + 1); // 50 + l'épinglé
+    assert!(!cd.join("img-3.png").exists(), "image évincée et supprimée");
+    let again = ClipStore::open(Some(cd.clone()));
+    assert_eq!(again.view("", ClipFilter::All)[0].text(), Some("b")); // épinglé en tête
+    assert_eq!(again.view("", ClipFilter::Pinned).len(), 1);
+    let mut again = again;
+    again.clear();
+    assert_eq!(again.items.len(), 1);
+    let _ = img;
 }
