@@ -4,6 +4,7 @@ pub mod camera;
 pub mod display;
 pub mod files;
 pub mod icons;
+pub mod lang;
 pub mod net;
 pub mod notifs;
 pub mod privacy;

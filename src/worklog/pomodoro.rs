@@ -69,6 +69,11 @@ impl Pomodoro {
         let long = matches!(self.phase, Phase::Break { long: true });
         self.phase = Phase::Break { long }; self.started = now; self.until = now + m as i64 * 60_000; self.paused = None;
     }
+    /// Remet la phase en cours à zéro (compte à rebours complet, sans pause).
+    pub fn restart_phase(&mut self, now: i64) {
+        let m = match self.phase { Phase::Work => self.d.work_min, Phase::Break { long: true } => self.d.long_min, Phase::Break { long: false } => self.d.short_min };
+        self.started = now; self.until = now + m as i64 * 60_000; self.paused = None;
+    }
     /// Ajoute des minutes à la phase en cours.
     pub fn add_min(&mut self, m: u32) { self.until += m as i64 * 60_000; }
 }

@@ -26,6 +26,15 @@ impl Journal {
         }
         self.items.push(e);
     }
+    /// Revue de fin de journée : la saisie [start, end] change de texte / de fin, ou disparaît (text = None, remove).
+    pub fn edit(&mut self, start: i64, end: i64, text: Option<&str>, new_end: Option<i64>, remove: bool) {
+        let Some(i) = self.items.iter().position(|e| e.start == start && e.end == end) else { return };
+        if remove { self.items.remove(i); } else {
+            if let Some(t) = text.map(str::trim).filter(|t| !t.is_empty()) { self.items[i].text = t.to_string(); }
+            if let Some(x) = new_end.filter(|x| *x > start) { self.items[i].end = x; }
+        }
+        self.rewrite();
+    }
     fn rewrite(&self) {
         if let Some(p) = &self.path {
             let s: String = self.items.iter().map(|e| serde_json::to_string(e).unwrap_or_default() + "\n").collect();

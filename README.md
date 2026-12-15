@@ -42,6 +42,47 @@ Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'exte
 3. Pour qu'il démarre avec Windows : `Win + R` → `shell:startup` → colle un raccourci vers `perch.exe`.
 4. Dans le Worklog Planner : bouton **○ Notch** → *Activer* → *Tester*.
 
+## VS Code, code-server et Remote-SSH
+
+Perch lit **seulement le titre** de la fenêtre active (rien sur le dépôt ni sur la machine distante) :
+
+- reconnaît VS Code local, VS Code **Remote-SSH** (`[SSH: hôte]`, espaces Coder compris), WSL / Dev Containers, et **code-server** ouvert dans Edge ou Chrome ;
+- tire le ticket du **nom de branche** (`feature/ABC-123-login` → ABC-123) et le propose dans la question et dans « Sur quoi vas-tu travailler ? » ;
+- mode travail arrêté : l'accueil propose **▶ Commencer sur ABC-123** en un clic ; après 3 min de code sans mode travail, l'encoche affiche discrètement « ABC-123 · Commencer ? » (au plus toutes les 2 h, désactivable).
+
+Pour que la branche apparaisse dans le titre, ajouter dans `settings.json` de VS Code (et de code-server) :
+
+```json
+"window.title": "${activeEditorShort}${separator}${rootName}${separator}${activeRepositoryBranchName}${separator}${remoteName}${separator}${appName}"
+```
+
+## English interface
+
+Settings → « Interface en anglais » switches the whole notch to English (option `english` in config.json).
+
+## Coder
+
+Réglages → Coder : adresse `https://…` de l'instance et un jeton (`coder tokens create`). Le jeton est chiffré par Windows (DPAPI, lié à ton compte Windows) avant d'être écrit dans `config.json`, n'est jamais affiché et n'est envoyé qu'à cette adresse. L'accueil montre tes espaces (en marche, heure d'arrêt) avec « +1 h » ; 15 min avant un arrêt automatique, l'encoche prévient.
+
+## Revue de fin de journée
+
+Bilan du jour → « Revoir les saisies » : renommer, fusionner deux périodes qui se suivent ou supprimer une saisie, tant que le planner ne l'a pas relevée.
+
+## Commande terminée (machine distante)
+
+Une longue commande (build, tests…) finie depuis plus de 30 s s'affiche dans l'encoche : « Terminé · cargo build · 1:35 · devbox » ou « Échec (101) · cargo test ».
+
+1. **Windows** : dans `%USERPROFILE%\.ssh\config`, pour l'hôte utilisé par VS Code Remote-SSH (ou `Host coder.*` pour les espaces Coder) :
+   ```
+   RemoteForward 47822 127.0.0.1:47822
+   ```
+   Seul le port 47822 est transféré : il n'accepte que `POST /notify`, la relève du planner (47821) reste locale.
+2. **Machine distante** : copier [`scripts/perch-notify.sh`](scripts/perch-notify.sh) puis ajouter `source ~/perch-notify.sh` à `~/.bashrc` ou `~/.zshrc`.
+
+## Mises à jour
+
+Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (désactivable : `update_check`). L'accueil propose alors « Mettre à jour » : Perch télécharge `perch.exe`, vérifie son SHA-256 avec `perch.exe.sha256`, remplace l'exécutable et redémarre. Rien n'est installé sans clic, ni pendant un minuteur.
+
 ## Nouveautés v0.8 (design)
 
 - **Survol en onglets** : Accueil · Minuteur · Agenda · Fichiers · Presse-papiers · Lanceur. La pastille de l'onglet glisse ;
@@ -53,7 +94,7 @@ Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'exte
   la pause *Reprendre / +5 min de pause / Arrêter*.
 - **Plusieurs activités dans l'encoche repliée** : la principale à gauche, jusqu'à deux autres à droite (minuteur,
   réunion, appel, téléchargement, musique), par ordre d'importance.
-- **Finition Onyx** : reflet discret en haut de l'encoche et liseré très fin sur son pourtour.
+- **Noir pur** : ni reflet ni liseré, l'encoche se fond dans le bord de l'écran.
 - **Anneau de réunion** : pendant une réunion, un anneau se remplit et l'encoche affiche le temps restant.
 
 ## Nouveautés v0.7 (finitions)

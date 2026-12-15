@@ -1,7 +1,7 @@
 //! Réglages dans l'encoche (palette, options), ticket détecté, bilan du jour, VPN, musique en pause pendant les appels,
 //! concentration au calme, Pomodoro, rappels, captures sur l'étagère, carillon, animation de charge.
 use super::*;
-use perch::worklog::{journal::{self, Journal}, plan, pomodoro::{self, Pomodoro}, reminder::{self, Reminders}};
+use perch::worklog::{ide::{self, Ide}, journal::{self, Journal}, plan, pomodoro::{self, Pomodoro}, reminder::{self, Reminders}};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -41,11 +41,20 @@ pub(crate) struct More {
     pub measured: Option<(View, f32)>,
     /// Fin de phase du Pomodoro en attente de réponse.
     pub pomo_end: Option<(design::PomoEnd, Instant)>,
+    /// Onglet Minuteur : mode choisi avant de démarrer (0 Pomodoro, 1 50 min, 2 libre).
+    pub timer_mode: u8,
+    /// Dernier VS Code / code-server vu au premier plan, avec la clé tirée de sa branche, et quand.
+    pub ide: Option<(Ide, Option<String>, i64)>,
+    /// Temps passé dans l'éditeur sans mode travail (pour la proposition « Commencer ? »).
+    code_ms: i64,
+    /// Proposition affichée : quand elle est apparue.
+    pub nudge: Option<i64>,
+    nudge_at: i64,
 }
 
 /// Ce qui démarre quand la tâche est choisie.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro }
+pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work }
 
 impl More {
     pub fn new(cfg: &Config, dir: &std::path::Path, clips_last: u64) -> More {
@@ -78,6 +87,11 @@ impl More {
             tab_swipe: 0.0,
             measured: None,
             pomo_end: None,
+            timer_mode: 0,
+            ide: None,
+            code_ms: 0,
+            nudge: None,
+            nudge_at: 0,
         }
     }
 }
@@ -110,10 +124,19 @@ impl App {
             self.m.title_at = Instant::now();
             if let Some(t) = winx::foreground_title().filter(|t| !t.starts_with("Perch")) {
                 let projects: Vec<String> = self.plans.tickets().iter().filter_map(|t| t.key.rsplit_once('-').map(|(p, _)| p.to_string())).collect::<HashSet<_>>().into_iter().collect();
-                if let Some(k) = plan::find_keys(&t, &projects).into_iter().next() {
+                // VS Code / code-server : la branche donne le ticket (feature/ABC-123-…), sinon une clé dans le titre
+                let editor = if self.cfg.ide { ide::parse(&t) } else { None };
+                let from_branch = editor.as_ref().and_then(|i| i.branch.as_deref()).and_then(|b| ide::branch_key(b, &projects));
+                let key = from_branch.clone().or_else(|| plan::find_keys(&t, &projects).into_iter().next());
+                if let Some(k) = key {
                     match self.m.seen.iter_mut().find(|s| s.0 == k) { Some(s) => { s.1 += dt.min(5_000); s.2 = now; } None => self.m.seen.push((k, dt.min(5_000), now)) }
                 }
+                if let Some(i) = editor {
+                    if !self.working { self.m.code_ms += dt.min(5_000); }
+                    self.m.ide = Some((i, from_branch, now));
+                }
             }
+            self.ide_nudge(now);
             self.m.seen.retain(|s| now - s.2 < 8 * 3_600_000);
             ctx.request_repaint_after(Duration::from_secs(2));
         }
@@ -209,6 +232,30 @@ impl App {
         v.truncate(3);
         v
     }
+    /// Proposition « Tu codes · Commencer ? » : après 3 min dans l'éditeur sans mode travail, aux heures de travail,
+    /// au plus une fois toutes les 2 h ; elle disparaît seule au bout de 20 min.
+    fn ide_nudge(&mut self, now: i64) {
+        let recent = self.m.ide.as_ref().is_some_and(|i| now - i.2 < 10 * 60_000);
+        if self.working || !recent { self.m.code_ms = 0; }
+        if self.working || self.m.nudge.is_some_and(|t| now - t > 20 * 60_000) { self.m.nudge = None; }
+        if !self.working && self.cfg.ide && self.cfg.ide_nudge && self.m.nudge.is_none() && self.m.code_ms >= 3 * 60_000
+            && now - self.m.nudge_at > 2 * 3_600_000 && self.sctx().in_hours && self.code_hint().is_some() {
+            self.m.nudge = Some(now); self.m.nudge_at = now; self.m.code_ms = 0;
+        }
+    }
+    /// Ce qu'on code en ce moment (vu dans les 15 dernières min) : (où, tâche proposée).
+    pub(crate) fn code_hint(&self) -> Option<(String, String)> {
+        let (i, key, at) = self.m.ide.as_ref()?;
+        if now_ms() - at > 15 * 60_000 { return None; }
+        let task = key.as_ref().map(|k| self.key_label(k)).or_else(|| i.label())?;
+        Some((i.place(), task))
+    }
+    /// Démarre le mode travail sur la tâche vue dans l'éditeur.
+    pub(crate) fn start_on_code(&mut self) {
+        if let Some((_, t)) = self.code_hint() { self.focus.set_current(&t); }
+        self.m.nudge = None;
+        self.set_working(true);
+    }
     /// « ABC-12 Titre du ticket » si le ticket est connu, sinon la clé seule.
     pub(crate) fn key_label(&self, k: &str) -> String {
         match self.plans.tickets().into_iter().find(|t| t.key == k) { Some(t) => format!("{} {}", t.key, t.summary), None => k.to_string() }
@@ -219,6 +266,7 @@ impl App {
     pub(crate) fn pomo_start(&mut self) {
         let d = pomodoro::Durations { work_min: self.cfg.pomodoro_min, short_min: self.cfg.break_min, long_min: self.cfg.long_break_min, long_every: self.cfg.long_break_every };
         if self.focus.run.is_none() && self.focus.current.is_none() { self.ask_task(After::Pomodoro); return; }
+        if !self.working { self.set_working(true); }
         if self.focus.run.is_none() { self.focus.start(now_ms(), None); }
         self.m.pomo = Some(Pomodoro::start(now_ms(), d));
         self.island(Icon::Tomato, format!("Pomodoro · {} min de travail", d.work_min), pal().pink);
@@ -254,9 +302,9 @@ impl App {
         ui.horizontal_centered(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
             icons::paint(ui.painter(), r, Icon::Tomato, pal().ok);
-            ui.label(RichText::new(format!("Pause · {} fait{}", p.done, if p.done > 1 { "s" } else { "" })).font(reg(13.0)));
+            ui.label(rt(format!("Pause · {} fait{}", p.done, if p.done > 1 { "s" } else { "" })).font(reg(13.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(mmss(p.left_ms(n) as f64 / 1000.0)).font(bold(13.0)).color(pal().ok));
+                ui.label(rt(mmss(p.left_ms(n) as f64 / 1000.0)).font(bold(13.0)).color(pal().ok));
                 progress(ui, 1.0 - p.frac(n), pal().ok, 44.0);
             });
         });
@@ -288,15 +336,15 @@ impl App {
         self.header(ui, "Rappels", "« 16h appeler Paul », « dans 10 min thé », « demain 9h revue »");
         ui.add_space(6.0);
         let parsed = reminder::parse(&self.m.remind_text, now_ms());
-        let r = ui.add(egui::TextEdit::singleline(&mut self.m.remind_text).hint_text(RichText::new("Quand et quoi ?").color(FAINT))
+        let r = ui.add(egui::TextEdit::singleline(&mut self.m.remind_text).hint_text(rt("Quand et quoi ?").color(FAINT))
             .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
         if self.want_focus { r.request_focus(); self.want_focus = false; }
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             match &parsed {
-                Some(p) => { ui.label(RichText::new(format!("{} {} · {}", when_day(p.at), hm(p.at), short(&p.text, 40))).font(reg(12.5)).color(pal().ok)); }
-                None if !self.m.remind_text.trim().is_empty() => { ui.label(RichText::new("Heure ou délai non reconnu").font(reg(12.5)).color(FAINT)); }
+                Some(p) => { ui.label(rt(format!("{} {} · {}", when_day(p.at), hm(p.at), short(&p.text, 40))).font(reg(12.5)).color(pal().ok)); }
+                None if !self.m.remind_text.trim().is_empty() => { ui.label(rt("Heure ou délai non reconnu").font(reg(12.5)).color(FAINT)); }
                 None => {}
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -311,8 +359,8 @@ impl App {
         let mut del = None;
         for r in self.m.reminders.items.iter().take(6) {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} {}", when_day(r.at), hm(r.at))).font(bold(13.0)).color(pal().warn));
-                ui.label(RichText::new(short(&r.text, 46)).font(reg(13.5)));
+                ui.label(rt(format!("{} {}", when_day(r.at), hm(r.at))).font(bold(13.0)).color(pal().warn));
+                ui.label(rt(short(&r.text, 46)).font(reg(13.5)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if icons::button(ui, Icon::Close, 11.0, "Supprimer").clicked() { del = Some(r.clone()); } });
             });
         }
@@ -328,14 +376,14 @@ impl App {
         let col = if total >= goal { pal().ok } else { pal().accent };
         progress(ui, (total as f32 / goal as f32).min(1.0), col, ui.available_width());
         ui.add_space(8.0);
-        if by.is_empty() { ui.label(RichText::new("Rien de saisi aujourd'hui pour l'instant.").font(reg(13.0)).color(FAINT)); }
+        if by.is_empty() { ui.label(rt("Rien de saisi aujourd'hui pour l'instant.").font(reg(13.0)).color(FAINT)); }
         let max = by.first().map(|b| b.1).unwrap_or(1).max(1);
         for (label, m) in by.iter().take(7) {
             ui.horizontal(|ui| {
                 let shown = if plan::is_key(label) { self.key_label(label) } else { label.clone() };
-                ui.label(RichText::new(short(&shown, 40)).font(reg(13.5)));
+                ui.label(rt(short(&shown, 40)).font(reg(13.5)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(dur(*m * 60)).font(bold(13.0)).color(SUB));
+                    ui.label(rt(dur(*m * 60)).font(bold(13.0)).color(SUB));
                     progress(ui, *m as f32 / max as f32, col.gamma_multiply(0.8), 90.0);
                 });
             });
@@ -347,6 +395,7 @@ impl App {
                 for (l, m) in &by { t += &format!("- {} : {}\n", l, dur(*m * 60)); }
                 if self.clips.copy(Paste::Text(t), false) { self.toast("Bilan copié", pal().ok, 1.5); }
             }
+            if pill(ui, "Revoir les saisies", false, true).hover_tr("Renommer, fusionner ou supprimer avant que le planner ne relève").clicked() { self.review_edit.clear(); self.view = View::Review; }
             if pill(ui, "Fermer", true, true).clicked() { self.view = View::Collapsed; }
         });
     }
@@ -356,7 +405,7 @@ impl App {
         self.header(ui, "Réglages", "enregistrés tout de suite dans config.json");
         ui.add_space(8.0);
         let mut changed = false;
-        ui.label(RichText::new("Couleurs").font(bold(12.5)).color(SUB));
+        ui.label(rt("Couleurs").font(bold(12.5)).color(SUB));
         ui.horizontal(|ui| {
             for (id, name, p) in PALETTES {
                 let on = self.cfg.theme == id || (id == "vif" && !PALETTES.iter().any(|x| x.0 == self.cfg.theme));
@@ -364,7 +413,7 @@ impl App {
                 let painter = ui.painter();
                 painter.rect_filled(r, 14.0, if on { Color32::from_rgb(40, 40, 46) } else { FIELD });
                 if on { painter.rect_stroke(r, 14.0, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside); }
-                painter.text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, name, bold(13.0), INK);
+                painter.text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, tr(name), bold(13.0), INK);
                 for (i, c) in [p.accent, p.ok, p.warn, p.pink, p.over].iter().enumerate() {
                     painter.circle_filled(pos2(r.left() + 66.0 + 15.0 * i as f32, r.center().y), 5.5, *c);
                 }
@@ -372,8 +421,8 @@ impl App {
             }
         });
         ui.add_space(8.0);
-        ui.label(RichText::new("Options").font(bold(12.5)).color(SUB));
-        let toggles: [(&str, fn(&mut Config) -> &mut bool); 9] = [
+        ui.label(rt("Options").font(bold(12.5)).color(SUB));
+        let toggles: [(&str, fn(&mut Config) -> &mut bool); 13] = [
             ("Carillon avec le réveil", |c| &mut c.alarm_sound),
             ("Musique en pause pendant les appels", |c| &mut c.pause_music_in_calls),
             ("Proposer le ticket vu dans la fenêtre active", |c| &mut c.detect_ticket),
@@ -383,35 +432,43 @@ impl App {
             ("Voyant VPN", |c| &mut c.vpn),
             ("Animation de charge", |c| &mut c.charge_animation),
             ("Se cacher en plein écran", |c| &mut c.hide_fullscreen),
+            ("Ouvrir la question tout de suite", |c| &mut c.ask_popup),
+            ("Lire VS Code / code-server (dossier, branche)", |c| &mut c.ide),
+            ("Proposer de commencer quand je code", |c| &mut c.ide_nudge),
+            ("Interface en anglais", |c| &mut c.english),
         ];
         egui::Grid::new("reglages").num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
             for (i, (label, f)) in toggles.iter().enumerate() {
                 let v = f(&mut self.cfg);
-                if ui.checkbox(v, RichText::new(*label).font(reg(13.0))).changed() { changed = true; }
+                if ui.checkbox(v, rt(*label).font(reg(13.0))).changed() { changed = true; }
                 if i % 2 == 1 { ui.end_row(); }
             }
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Pomodoro").font(reg(13.0)).color(SUB));
+            ui.label(rt("Pomodoro").font(reg(13.0)).color(SUB));
             for m in [25u32, 50] {
-                if ui.selectable_label(self.cfg.pomodoro_min == m, RichText::new(format!("{m} min")).font(reg(13.0))).clicked() {
+                if ui.selectable_label(self.cfg.pomodoro_min == m, rt(format!("{m} min")).font(reg(13.0))).clicked() {
                     self.cfg.pomodoro_min = m; self.cfg.break_min = if m == 50 { 10 } else { 5 }; changed = true;
                 }
             }
             ui.add_space(12.0);
             if pill(ui, "Ne pas déranger de Windows…", false, true).clicked() { winx::open_quiet_settings(); }
+            if pill(ui, "Guide de démarrage", false, true).clicked() { self.open_guide(); }
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Serveur à tester").font(reg(13.0)).color(SUB));
-            let r = ui.add(egui::TextEdit::singleline(&mut self.m.vpn_edit).hint_text(RichText::new("hôte:port, ex. serveur.entreprise.org:22").color(FAINT))
+            ui.label(rt("Serveur à tester").font(reg(13.0)).color(SUB));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.m.vpn_edit).hint_text(rt("hôte:port, ex. serveur.entreprise.org:22").color(FAINT))
                 .font(reg(13.0)).desired_width(300.0));
             if r.lost_focus() && self.m.vpn_edit.trim() != self.cfg.vpn_check {
                 self.cfg.vpn_check = self.m.vpn_edit.trim().to_string(); self.m.reach_at = None; *self.m.reach.lock().unwrap() = None; changed = true;
             }
         });
+        ui.add_space(6.0);
+        if self.coder_settings(ui) { changed = true; }
         if changed {
+            ui::lang::set_lang(if self.cfg.english { "en" } else { "fr" });
             if let Err(e) = self.cfg.save(&data_dir().join("config.json")) { self.toast(format!("Réglages non enregistrés : {e}"), pal().warn, 4.0); }
         }
     }
@@ -430,7 +487,7 @@ impl App {
             icons::charging(ui.painter(), r, color, fill, bolt);
             let k = smooth(((age - 0.3) / 0.35).clamp(0.0, 1.0));
             ui.add_space(6.0 - 14.0 * (1.0 - k));
-            ui.scope(|ui| { ui.set_opacity(k); ui.label(RichText::new(text).font(bold(14.0)).color(INK)); });
+            ui.scope(|ui| { ui.set_opacity(k); ui.label(rt(text).font(bold(14.0)).color(INK)); });
         });
         if age < 1.4 { ui.ctx().request_repaint(); }
     }
@@ -463,11 +520,12 @@ impl App {
             After::Pomodoro => { self.view = View::Collapsed; self.pomo_start(); }
             After::Timer(g) => { self.view = View::Collapsed; self.start_run(g); }
             After::Nothing => self.island(Icon::Target, format!("Tâche · {}", short(&t, 34)), pal().accent),
+            After::Work => { self.view = View::Collapsed; self.set_working(true); }
         }
         self.m.after = After::Nothing;
     }
     pub(crate) fn new_task_view(&mut self, ui: &mut egui::Ui) {
-        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question" };
+        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question", After::Work => "le mode travail démarre juste après" };
         self.header(ui, "Sur quoi vas-tu travailler ?", sub);
         ui.add_space(6.0);
         // propositions : ticket vu dans la fenêtre active, tâches prévues, puis tickets qui correspondent
@@ -475,6 +533,7 @@ impl App {
         let q = self.m.task_text.trim().to_string();
         if q.is_empty() {
             for (k, m) in self.detected(now_ms() - 2 * 3_600_000) { rows.push((self.key_label(&k), format!("vu {m} min"))); }
+            if let Some((place, t)) = self.code_hint() && !rows.iter().any(|r| r.0 == t) { rows.insert(0, (t, place)); }
             for t in self.planned().iter().filter(|t| !t.done) { rows.push((App::task_label(t), "prévue".into())); }
         }
         for t in self.plans.suggest(&q, 6) { let l = format!("{} {}", t.key, t.summary); if !rows.iter().any(|r| r.0 == l) { rows.push((l, String::new())); } }
@@ -491,7 +550,7 @@ impl App {
         });
         if down { self.m.task_sel = (self.m.task_sel + 1) % rows.len(); }
         if up { self.m.task_sel = (self.m.task_sel + rows.len() - 1) % rows.len(); }
-        let r = ui.add(egui::TextEdit::singleline(&mut self.m.task_text).hint_text(RichText::new("Ticket (APP-12…) ou texte libre").color(FAINT))
+        let r = ui.add(egui::TextEdit::singleline(&mut self.m.task_text).hint_text(rt("Ticket (APP-12…) ou texte libre").color(FAINT))
             .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
         if self.want_focus { r.request_focus(); self.want_focus = false; ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus); }
         if r.changed() { self.m.task_sel = 0; }
@@ -503,7 +562,7 @@ impl App {
             let h = ui.ctx().animate_bool(resp.id, resp.hovered() || sel);
             if h > 0.0 { ui.painter().rect_filled(row, 9.0, pal().accent.gamma_multiply(0.18 * h)); }
             ui.painter().text(pos2(row.left() + 10.0, row.center().y), egui::Align2::LEFT_CENTER, short(label, 56), reg(13.5), INK);
-            if !note.is_empty() { ui.painter().text(pos2(row.right() - 10.0, row.center().y), egui::Align2::RIGHT_CENTER, note, reg(11.5), FAINT); }
+            if !note.is_empty() { ui.painter().text(pos2(row.right() - 10.0, row.center().y), egui::Align2::RIGHT_CENTER, tr(note.as_str()), reg(11.5), FAINT); }
             if resp.clicked() { pick = Some(label.clone()); }
         }
         if enter {
@@ -513,16 +572,16 @@ impl App {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) { pick = Some(q.clone()); }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir" };
+            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir", After::Work => "Commencer" };
             if pill(ui, go, true, !q.is_empty()).clicked() { pick = Some(q.clone()); }
             if pill(ui, "Annuler", false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.view = View::Peek; }
-            ui.label(RichText::new("Entrée = ligne choisie · Ctrl+Entrée = texte tel quel").font(reg(11.0)).color(FAINT));
+            ui.label(rt("Entrée = ligne choisie · Ctrl+Entrée = texte tel quel").font(reg(11.0)).color(FAINT));
         });
         if let Some(p) = pick.filter(|p| !p.trim().is_empty()) { self.commit_task(p); }
     }
     pub(crate) fn new_task_h(&self) -> f32 {
         let q = self.m.task_text.trim();
-        let n = if q.is_empty() { (self.detected(now_ms() - 2 * 3_600_000).len() + self.planned().iter().filter(|t| !t.done).count() + self.plans.suggest("", 6).len()).min(6) }
+        let n = if q.is_empty() { (self.detected(now_ms() - 2 * 3_600_000).len() + 1 + self.planned().iter().filter(|t| !t.done).count() + self.plans.suggest("", 6).len()).min(6) }
                 else { self.plans.suggest(q, 6).len() };
         150.0 + 28.0 * n as f32
     }
@@ -547,18 +606,18 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let phase = if work { format!("Pomodoro n° {}", p.done + 1) } else if matches!(p.phase, pomodoro::Phase::Break { long: true }) { "Pause longue".into() } else { "Pause".into() };
-                ui.label(RichText::new(if p.paused.is_some() { format!("{phase} · en pause") } else { phase }).font(reg(11.5)).color(SUB));
-                ui.label(RichText::new(short(self.focus.current.as_deref().unwrap_or("Pause"), 30)).font(bold(15.0)));
+                ui.label(rt(if p.paused.is_some() { format!("{phase} · en pause") } else { phase }).font(reg(11.5)).color(SUB));
+                ui.label(rt(short(self.focus.current.as_deref().unwrap_or("Pause"), 30)).font(bold(15.0)));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if icons::button(ui, Icon::Stop, 18.0, "Arrêter").clicked() { self.pomo_stop(); }
                 let paused = p.paused.is_some();
                 if icons::button(ui, if paused { Icon::Play } else { Icon::Pause }, 18.0, if paused { "Reprendre" } else { "Pause" }).clicked() { self.pomo_toggle_pause(); }
-                if ui.add(egui::Button::new(RichText::new("+5").font(bold(12.5))).fill(FIELD).corner_radius(12)).clicked() {
+                if ui.add(egui::Button::new(rt("+5").font(bold(12.5))).fill(FIELD).corner_radius(12)).clicked() {
                     if let Some(p) = self.m.pomo.as_mut() { p.add_min(5); }
                 }
-                ui.label(RichText::new(mmss(p.left_ms(n) as f64 / 1000.0)).font(bold(20.0)).color(if paused { SUB } else { col }));
+                ui.label(rt(mmss(p.left_ms(n) as f64 / 1000.0)).font(bold(20.0)).color(if paused { SUB } else { col }));
             });
         });
         ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -567,11 +626,28 @@ impl App {
     pub(crate) fn pomo_toggle_pause(&mut self) {
         let n = now_ms();
         let Some(p) = self.m.pomo.as_mut() else { return };
-        if p.paused.is_some() {
-            let d = p.resume(n);
-            // le temps de pause ne compte pas dans la saisie
-            if let Some(r) = self.focus.run.as_mut() { r.start += d; }
-        } else { p.pause(n); }
+        // le temps de pause ne compte pas dans la saisie
+        if p.paused.is_some() { p.resume(n); self.focus.resume(n); } else { p.pause(n); self.focus.pause(n); }
+    }
+    /// Pause / reprise du minuteur affiché (Pomodoro ou minuteur libre).
+    pub(crate) fn timer_toggle_pause(&mut self) {
+        let n = now_ms();
+        if self.m.pomo.is_some() { self.pomo_toggle_pause(); }
+        else if self.focus.is_paused() { self.focus.resume(n); }
+        else { self.focus.pause(n); }
+    }
+    /// Remet à zéro : le Pomodoro repart pour une phase complète ; le minuteur libre enregistre ce qui est fait puis repart de 0.
+    pub(crate) fn timer_reset(&mut self) {
+        let n = now_ms();
+        if let Some(p) = self.m.pomo.as_mut() {
+            if p.paused.is_some() { p.resume(n); self.focus.resume(n); }
+            p.restart_phase(n);
+            self.island(Icon::Tomato, "Remis à zéro", pal().pink);
+        } else if let Some(r) = self.focus.run.clone() {
+            self.stop_run();
+            self.start_run(r.goal_min);
+            self.island(Icon::Target, "Minuteur remis à zéro", pal().pink);
+        }
     }
 
     // ---------- carte de rappel ----------
@@ -587,8 +663,8 @@ impl App {
             icons::alarm(ui.painter(), rect.shrink(6.0), pal().warn, tilt, ring);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(format!("Rappel · {}", hm(r.at))).font(reg(12.5)).color(SUB));
-                ui.label(RichText::new(short(&r.text, 38)).font(bold(17.0)));
+                ui.label(rt(format!("Rappel · {}", hm(r.at))).font(reg(12.5)).color(SUB));
+                ui.label(rt(short(&r.text, 38)).font(bold(17.0)));
             });
         });
         ui.ctx().request_repaint();
