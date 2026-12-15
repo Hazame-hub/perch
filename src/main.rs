@@ -5,19 +5,20 @@
 //! que le Worklog Planner relève sur 127.0.0.1. Aucun accès à Jira, aucun jeton.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod region;
 mod ui;
 
 use chrono::{Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
-use perch::worklog::{config::{data_dir, Config}, plan::{Plans, Task}, queue::Queue, schedule::*, server};
+use perch::worklog::{config::{data_dir, Config}, focus::Focus, notes::{Clip, ClipData, ClipFilter, Notes}, plan::{Meeting, Plans, Task}, queue::Queue, schedule::*, server};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ui::icons::{self, Icon};
 use ui::spring::Spring;
-use ui::sys::{self, Battery, Media, MediaCmd, MediaWatch};
+use ui::sys::{self, Battery, ClipWatch, Paste, Media, MediaCmd, MediaWatch};
 
 /// Fenêtre fixe et transparente ; seule la forme dessinée dedans bouge (aucun redimensionnement qui saccade).
-const WIN: Vec2 = vec2(660.0, 300.0);
+const WIN: Vec2 = vec2(680.0, 470.0);
 /// Rayon des « oreilles » qui raccordent l'encoche au bord de l'écran.
 const EAR: f32 = 12.0;
 const BG: Color32 = Color32::from_rgb(4, 4, 6);
@@ -34,6 +35,10 @@ const PINK: Color32 = Color32::from_rgb(255, 99, 146);
 pub(crate) fn now_ms() -> i64 { Local::now().timestamp_millis() }
 fn hm(ms: i64) -> String { Local.timestamp_millis_opt(ms).single().map(|d| d.format("%H:%M").to_string()).unwrap_or_default() }
 fn today() -> String { Local::now().format("%Y-%m-%d").to_string() }
+fn ago(ms: i64) -> String {
+    let m = ms.max(0) / 60_000;
+    if m < 1 { "à l'instant".into() } else if m < 60 { format!("il y a {m} min") } else if m < 24 * 60 { format!("il y a {} h", m / 60) } else { format!("il y a {} j", m / 1440) }
+}
 fn mmss(s: f64) -> String { let s = s.max(0.0) as i64; format!("{}:{:02}", s / 60, s % 60) }
 fn short(s: &str, n: usize) -> String { if s.chars().count() <= n { s.to_string() } else { s.chars().take(n - 1).collect::<String>() + "…" } }
 fn bold(size: f32) -> FontId { FontId::new(size, FontFamily::Name("bold".into())) }
@@ -58,7 +63,7 @@ fn fonts(ctx: &egui::Context) {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum View { Collapsed, Peek, Ask, Tasks }
+enum View { Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda }
 
 struct Toast { text: String, color: Color32, until: Instant }
 
@@ -80,14 +85,34 @@ struct App {
     hover_since: Option<Instant>,
     left_at: Option<Instant>,
     passthrough: Option<bool>,
+    /// Vue précédente et moment du changement : les clics sont ignorés juste après une ouverture.
+    shown: (View, Instant),
+    /// Dernier moment où un média jouait vraiment.
+    played_at: Option<Instant>,
+    /// Le champ de la question doit prendre le focus (une seule fois par question).
+    want_focus: bool,
+    was_inside: bool,
+    region: Vec<(i32, i32)>,
+    hwnd: Option<isize>,
     placed: Option<Vec2>,
     media: MediaWatch,
+    notes: Notes,
+    note_text: String,
+    clips: ClipWatch,
+    clip_q: String,
+    clip_filter: ClipFilter,
+    clip_sel: usize,
+    thumbs: std::collections::HashMap<u64, Option<egui::TextureHandle>>,
     last_media: Option<Media>,
     art: Option<(usize, egui::TextureHandle)>,
     battery: Option<Battery>,
     battery_alerted: u8,
     last_pending: usize,
     last_frame: Instant,
+    focus: Focus,
+    /// Réunions déjà annoncées : (début, 5 = « dans 5 min », 0 = « c'est l'heure »).
+    meeting_alerts: Vec<(i64, u8)>,
+    meeting_card: Option<(Meeting, Instant)>,
 }
 
 impl App {
@@ -116,11 +141,14 @@ impl App {
         ctx.set_global_style(style);
         let repaint = ctx.clone();
         let media = MediaWatch::start(move || repaint.request_repaint());
+        let repaint = ctx.clone();
+        let clips = ClipWatch::start(cfg.clipboard, data_dir().join("clips"), move || repaint.request_repaint());
+        let notes = Notes::open(data_dir().join("notes.json"));
         let last_pending = queue.pending().len();
         Self { cfg, queue, plans, sched: Schedule::new(now_ms()), view: View::Collapsed, ask_end: 0, text: String::new(), last_answer: String::new(),
                history: Vec::new(), morning_shown: String::new(), status, w: Spring::new(200.0), h: Spring::new(34.0), toast: None,
-               hover_since: None, left_at: None, passthrough: None, placed: None, media, last_media: None, art: None, battery: None,
-               battery_alerted: 100, last_pending, last_frame: Instant::now() }
+               hover_since: None, left_at: None, passthrough: None, shown: (View::Collapsed, Instant::now()), played_at: None, want_focus: false, was_inside: false, region: Vec::new(), hwnd: None, placed: None, media, last_media: None, art: None, battery: None,
+               battery_alerted: 100, last_pending, last_frame: Instant::now(), focus: Focus::default(), meeting_alerts: Vec::new(), meeting_card: None, notes, note_text: String::new(), clips, clip_q: String::new(), clip_filter: ClipFilter::All, clip_sel: 0, thumbs: Default::default() }
     }
 
     fn sctx(&self) -> Ctx {
@@ -131,7 +159,35 @@ impl App {
     fn toast(&mut self, text: impl Into<String>, color: Color32, secs: f32) {
         self.toast = Some(Toast { text: text.into(), color, until: Instant::now() + Duration::from_secs_f32(secs) });
     }
-    fn open_ask(&mut self, end: i64) { self.ask_end = end; self.sched.asking = true; self.text.clear(); self.view = View::Ask; }
+    fn open_ask(&mut self, end: i64) {
+        self.ask_end = end; self.sched.asking = true; self.view = View::Ask; self.want_focus = true;
+        // la tâche en cours est proposée d'office : Entrée suffit si rien n'a changé
+        self.text = self.focus.current.clone().unwrap_or_default();
+    }
+    fn start_run(&mut self, goal: Option<u32>) {
+        if self.focus.start(now_ms(), goal) {
+            let t = self.focus.current.clone().unwrap_or_default();
+            self.toast(format!("Minuteur lancé · {}", short(&t, 30)), PINK, 2.0);
+        }
+    }
+    fn stop_run(&mut self) {
+        let now = now_ms();
+        match self.focus.stop(now) {
+            Some((a, b, t)) => match self.queue.push(a, b, &t) {
+                Ok(_) => { self.toast(format!("{} min · {}", (b - a) / 60_000, short(&t, 34)), OK, 3.0); self.last_pending = self.queue.pending().len(); }
+                Err(e) => self.toast(format!("Erreur : {e}"), WARN, 5.0),
+            },
+            None => self.toast("Moins d'une minute : rien d'enregistré", SUB, 2.0),
+        }
+        self.sched.since = now;
+    }
+    /// Le média à montrer : seulement s'il joue, ou s'il a été mis en pause il y a moins de 2 min.
+    /// Un onglet ou une appli qui a juste « une session média » ouverte n'affiche rien.
+    fn music(&self) -> Option<Media> {
+        if !self.cfg.music { return None; }
+        let recent = self.played_at.is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+        self.media.get().filter(|m| m.playing || recent)
+    }
     fn next_at(&self) -> i64 { self.sched.since + self.cfg.interval_min as i64 * 60_000 }
     fn frac(&self) -> f32 { ((now_ms() - self.sched.since) as f32 / (self.cfg.interval_min as f32 * 60_000.0)).clamp(0.0, 1.0) }
     fn paused(&self) -> bool { now_ms() < self.sched.paused_until }
@@ -139,6 +195,26 @@ impl App {
 
     /// Horloge de la question, rappel du matin, événements système (batterie, musique, relève par l'extension).
     fn tick(&mut self) {
+        let now = now_ms();
+        // minuteur en marche : son temps sera enregistré à l'arrêt, la question périodique attend
+        if self.focus.run.is_some() { self.sched.since = now; }
+        if self.focus.goal_reached(now) {
+            let g = self.focus.run.as_ref().and_then(|r| r.goal_min).unwrap_or(0);
+            self.toast(format!("{g} min de concentration : pense à faire une pause"), PINK, 8.0);
+        }
+        if let Some(m) = self.plans.next_meeting(now) {
+            let until = m.start - now;
+            if until > 0 && until <= 5 * 60_000 && !self.meeting_alerts.contains(&(m.start, 5)) {
+                self.meeting_alerts.push((m.start, 5));
+                self.toast(format!("Dans {} min · {}", (until + 59_999) / 60_000, short(&m.title, 40)), ACCENT, 6.0);
+            }
+            if until <= 30_000 && now < m.start + 3 * 60_000 && !self.meeting_alerts.contains(&(m.start, 0)) && matches!(self.view, View::Collapsed | View::Peek) {
+                self.meeting_alerts.push((m.start, 0));
+                self.meeting_card = Some((m, Instant::now()));
+                self.view = View::Meeting;
+            }
+        }
+        if self.view == View::Meeting && self.meeting_card.as_ref().is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(180)) { self.view = View::Collapsed; self.meeting_card = None; }
         let c = self.sctx();
         match self.sched.tick(&c) {
             Action::Wait => {}
@@ -165,12 +241,7 @@ impl App {
             self.battery = Some(b);
         }
         let m = self.media.get();
-        if let Some(cur) = &m {
-            if cur.playing && self.last_media.as_ref().map(|p| p.title != cur.title).unwrap_or(true) && self.view == View::Collapsed {
-                let t = if cur.artist.is_empty() { cur.title.clone() } else { format!("{} · {}", cur.title, cur.artist) };
-                self.toast(t, PINK, 2.5);
-            }
-        }
+        if m.as_ref().is_some_and(|m| m.playing) { self.played_at = Some(Instant::now()); }
         self.last_media = m;
         if self.toast.as_ref().is_some_and(|t| Instant::now() > t.until) { self.toast = None; }
     }
@@ -186,6 +257,7 @@ impl App {
             self.history.retain(|h| !h.eq_ignore_ascii_case(&t));
             self.history.insert(0, t.clone());
             self.history.truncate(30);
+            if !t.starts_with("Réunion : ") { self.focus.set_current(&t); }
             self.last_answer = t;
         }
         self.sched.since = if now - self.ask_end < 5 * 60_000 { self.ask_end } else { now };
@@ -193,19 +265,35 @@ impl App {
         self.view = View::Collapsed;
     }
 
+    /// Réunion qui commence dans moins de 15 min (ou en cours).
+    fn soon(&self) -> Option<Meeting> { let n = now_ms(); self.plans.next_meeting(n).filter(|m| m.start - n <= 15 * 60_000) }
+
     fn task_label(t: &Task) -> String { if t.key.starts_with('@') { t.summary.clone() } else { format!("{} {}", t.key, t.summary) } }
 
     fn target(&self, ctx: &egui::Context) -> Vec2 {
-        let media = self.media.get().is_some();
+        let media = self.music().is_some();
         match self.view {
             View::Ask => vec2(580.0, 178.0),
             View::Tasks => vec2(480.0, 84.0 + 30.0 * self.planned().len().clamp(1, 7) as f32),
-            View::Peek => vec2(500.0, if media { 218.0 } else { 112.0 }),
+            View::Peek => {
+                let meeting = self.plans.next_meeting(now_ms()).is_some_and(|m| m.start - now_ms() < 12 * 3_600_000);
+                vec2(500.0, 24.0 + 50.0 + if meeting { 50.0 } else { 0.0 } + if media { 160.0 } else { 0.0 } + 56.0 + 44.0)
+            }
+            View::Meeting => vec2(470.0, 104.0),
+            View::Notes => vec2(500.0, 116.0 + 30.0 * self.notes.list().len().min(5) as f32),
+            View::Clips => {
+                let st = self.clips.store.lock().unwrap();
+                let v = st.view(&self.clip_q, self.clip_filter);
+                let rows: f32 = v.iter().take(10).map(|c| if c.is_image() { 72.0 } else { 36.0 }).sum();
+                vec2(620.0, (150.0 + rows).clamp(200.0, 440.0))
+            }
+            View::Agenda => vec2(500.0, 74.0 + 34.0 * self.agenda().len().clamp(1, 8) as f32),
             View::Collapsed => match &self.toast {
                 Some(t) => {
                     let w = ctx.fonts_mut(|f| f.layout_no_wrap(t.text.clone(), reg(13.5), INK).size().x);
                     vec2((w + 70.0).clamp(220.0, 620.0), 38.0)
                 }
+                None if self.focus.run.is_some() || self.soon().is_some() => vec2(320.0, 34.0),
                 None => vec2(if media { 250.0 } else { 220.0 }, 34.0),
             },
         }
@@ -226,8 +314,10 @@ impl App {
 
 /// Forme de l'encoche : bloc noir collé au haut de l'écran, grands arrondis en bas, et deux « oreilles » concaves
 /// qui le raccordent au bord, comme s'il sortait de l'écran.
+fn notch_radius(r: Rect) -> f32 { (r.height() * 0.42).min(30.0).floor() }
+
 fn paint_notch(p: &egui::Painter, r: Rect) {
-    let rad = (r.height() * 0.42).min(30.0) as u8;
+    let rad = notch_radius(r) as u8;
     p.rect_filled(r, CornerRadius { nw: 0, ne: 0, sw: rad, se: rad }, BG);
     let e = EAR.min(r.height() * 0.5);
     for (x, d) in [(r.left(), -1.0f32), (r.right(), 1.0)] {
@@ -287,6 +377,18 @@ fn bars(ui: &mut egui::Ui, playing: bool, h: f32, color: Color32) {
     }
 }
 
+/// Petit bouton d'outil : icône + libellé, fond gris discret.
+fn tool_chip(ui: &mut egui::Ui, icon: Icon, text: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), reg(13.0), INK);
+    let size = vec2(galley.size().x + 44.0, 30.0);
+    let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let t = ui.ctx().animate_bool(resp.id, resp.hovered());
+    ui.painter().rect_filled(r, 15, Color32::from_rgb((28.0 + 16.0 * t) as u8, (28.0 + 16.0 * t) as u8, (31.0 + 18.0 * t) as u8));
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 19.0, r.center().y), vec2(16.0, 16.0)), icon, INK);
+    ui.painter().galley(pos2(r.left() + 34.0, r.center().y - galley.size().y / 2.0), galley, INK);
+    resp
+}
+
 fn pill(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Response {
     let (fg, bg) = if primary { (Color32::BLACK, INK) } else { (INK, FIELD) };
     let b = egui::Button::new(RichText::new(text).font(if primary { bold(13.5) } else { reg(13.5) }).color(fg)).fill(bg).corner_radius(16).min_size(vec2(0.0, 30.0));
@@ -294,13 +396,21 @@ fn pill(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Re
 }
 
 impl eframe::App for App {
-    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        // Windows : fenêtre opaque découpée (pas de transparence, qui peut s'afficher en blanc selon la carte graphique)
+        if cfg!(windows) { BG.to_normalized_gamma_f32() } else { [0.0, 0.0, 0.0, 0.0] }
+    }
 
-    fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = root.ctx().clone();
+        if cfg!(windows) && self.hwnd.is_none() { self.hwnd = region::hwnd(frame); }
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
         self.tick();
+        if self.clips.summoned.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.view = View::Clips; self.want_focus = true; self.clip_q.clear(); self.clip_sel = 0;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
 
         if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
             if self.placed != Some(m) { self.placed = Some(m); ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2((m.x - WIN.x) / 2.0, 0.0))); }
@@ -319,19 +429,39 @@ impl eframe::App for App {
             Some(((x, y), outer)) => hit.contains(pos2(x / ppp - outer.min.x, y / ppp - outer.min.y)),
             None => ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| hit.contains(p)),
         };
-        // hors de la forme, les clics passent aux fenêtres dessous (seulement si l'on voit le curseur global, sous Windows)
-        let pass = global.is_some() && !inside && !matches!(self.view, View::Ask);
-        if self.passthrough != Some(pass) { self.passthrough = Some(pass); ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(pass)); }
+        // Windows : la fenêtre est découpée à la forme de l'encoche (région), donc hors de la forme
+        // il n'y a rien : ni fond blanc, ni clic intercepté. Ailleurs : transparence + clics traversants.
+        if cfg!(windows) {
+            if let Some(h) = &self.hwnd { self.region = region::apply(*h, shape, EAR, notch_radius(shape), ppp, std::mem::take(&mut self.region)); }
+        } else {
+            let pass = global.is_some() && !inside && !matches!(self.view, View::Ask);
+            if self.passthrough != Some(pass) { self.passthrough = Some(pass); ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(pass)); }
+        }
+        // la question ne prend le clavier que quand on vient sur l'encoche
+        if inside && !self.was_inside && self.view == View::Ask { ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
+        self.was_inside = inside;
+        // clic droit sur l'encoche : quitter Perch
+        if inside && ctx.input(|i| i.pointer.secondary_clicked()) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
         if inside {
             self.left_at = None;
             let since = *self.hover_since.get_or_insert_with(Instant::now);
-            if self.view == View::Collapsed && since.elapsed() > Duration::from_millis(100) { self.view = View::Peek; }
+            // survol volontaire seulement : un passage de souris vers les onglets du navigateur n'ouvre rien
+            if self.view == View::Collapsed && since.elapsed() > Duration::from_millis(280) { self.view = View::Peek; }
+            else if self.view == View::Collapsed { ctx.request_repaint_after(Duration::from_millis(50)); }
         } else {
             self.hover_since = None;
-            if self.view == View::Peek {
+            if matches!(self.view, View::Peek | View::Agenda) || (self.view == View::Clips && !self.clips.has_target() && self.clip_q.is_empty()) {
                 let l = *self.left_at.get_or_insert_with(Instant::now);
                 if l.elapsed() > Duration::from_millis(400) { self.view = View::Collapsed; self.left_at = None; }
+                else { ctx.request_repaint_after(Duration::from_millis(50)); }
             }
+        }
+        if self.shown.0 != self.view { self.shown = (self.view, Instant::now()); }
+        // juste après l'ouverture, les clics sont ignorés : un clic destiné à la fenêtre dessous
+        // ne doit jamais tomber sur ⏯ ou sur un bouton qui vient d'apparaître sous le curseur
+        if self.shown.1.elapsed() < Duration::from_millis(500) {
+            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::PointerButton { .. })));
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
 
         paint_notch(root.painter(), shape);
@@ -349,10 +479,14 @@ impl eframe::App for App {
                 View::Peek => self.peek(&mut child),
                 View::Ask => self.ask(&mut child),
                 View::Tasks => self.tasks(&mut child),
+                View::Meeting => self.meeting(&mut child),
+                View::Notes => self.notes_view(&mut child),
+                View::Clips => self.clips_view(&mut child),
+                View::Agenda => self.agenda_view(&mut child),
             }
         }
 
-        let playing = self.media.get().is_some_and(|m| m.playing);
+        let playing = self.music().is_some_and(|m| m.playing) || self.focus.run.is_some();
         if moving || settle < 1.0 { ctx.request_repaint(); }
         else if playing && self.view != View::Ask { ctx.request_repaint_after(Duration::from_millis(60)); }
         else { ctx.request_repaint_after(Duration::from_millis(500)); }
@@ -370,7 +504,30 @@ impl App {
             });
             return;
         }
-        let media = self.media.get();
+        if let Some(r) = self.focus.run.clone() {
+            let el = self.focus.elapsed_ms(now_ms()) as f64 / 1000.0;
+            ui.horizontal_centered(|ui| {
+                let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
+                let pulse = 0.6 + 0.4 * (ui.input(|i| i.time) as f32 * 3.0).sin().abs();
+                ui.painter().circle_filled(d.center(), 4.5, PINK.gamma_multiply(pulse));
+                ui.label(RichText::new(short(&r.text, 26)).font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new(mmss(el)).font(bold(13.0)).color(PINK)); });
+            });
+            return;
+        }
+        if let Some(m) = self.soon() {
+            let until = (m.start - now_ms()) / 60_000;
+            ui.horizontal_centered(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
+                icons::paint(ui.painter(), r, Icon::Calendar, ACCENT);
+                ui.label(RichText::new(short(&m.title, 24)).font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(if until > 0 { format!("dans {until} min") } else { "en cours".into() }).font(bold(12.5)).color(ACCENT));
+                });
+            });
+            return;
+        }
+        let media = self.music().filter(|m| m.playing);
         let art = media.as_ref().and_then(|m| self.art_texture(ui.ctx(), m));
         let frac = self.frac();
         let paused = self.paused();
@@ -399,7 +556,8 @@ impl App {
             ui.add_space(4.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                let title = if paused { format!("En pause jusqu'à {}", hm(self.sched.paused_until)) } else { format!("Prochaine question à {}", hm(self.next_at())) };
+                let title = if self.focus.run.is_some() { "Question suspendue pendant le minuteur".to_string() }
+                    else if paused { format!("En pause jusqu'à {}", hm(self.sched.paused_until)) } else { format!("Prochaine question à {}", hm(self.next_at())) };
                 ui.label(RichText::new(title).font(bold(if compact { 13.5 } else { 16.0 })));
                 if !compact {
                     let mut sub = format!("Depuis {}", hm(self.sched.since));
@@ -428,8 +586,284 @@ impl App {
         }
     }
 
+    /// Tâche en cours et minuteur.
+    fn focus_block(&mut self, ui: &mut egui::Ui) {
+        let running = self.focus.run.clone();
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());
+            icons::paint(ui.painter(), r, Icon::Target, if running.is_some() { PINK } else { SUB });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(if running.is_some() { "Minuteur" } else { "Tâche en cours" }).font(reg(11.5)).color(SUB));
+                match running.as_ref().map(|r| r.text.clone()).or_else(|| self.focus.current.clone()) {
+                    Some(t) => { ui.label(RichText::new(short(&t, 36)).font(bold(15.0))); }
+                    None => {
+                        let has = !self.planned().is_empty();
+                        let l = ui.add(egui::Label::new(RichText::new(if has { "Choisir parmi les tâches prévues" } else { "Réponds à une question pour la définir" }).font(reg(14.0)).color(FAINT)).sense(egui::Sense::click()));
+                        if has && l.clicked() { self.view = View::Tasks; }
+                    }
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if running.is_some() {
+                    if icons::button(ui, Icon::Stop, 18.0, "Arrêter et enregistrer").clicked() { self.stop_run(); }
+                    ui.label(RichText::new(mmss(self.focus.elapsed_ms(now_ms()) as f64 / 1000.0)).font(bold(20.0)).color(PINK));
+                } else if self.focus.current.is_some() {
+                    if icons::button(ui, Icon::Play, 18.0, "Démarrer le minuteur").clicked() { self.start_run(None); }
+                    for g in [50u32, 25] {
+                        if ui.add(egui::Button::new(RichText::new(format!("{g}")).font(reg(12.5))).fill(FIELD).corner_radius(12)).on_hover_text(format!("Session de {g} min")).clicked() { self.start_run(Some(g)); }
+                    }
+                }
+            });
+        });
+    }
+
+    /// Prochaine réunion du jour.
+    fn meeting_row(&mut self, ui: &mut egui::Ui) {
+        let now = now_ms();
+        let Some(m) = self.plans.next_meeting(now).filter(|m| m.start - now < 12 * 3_600_000) else { return };
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::hover());
+            icons::paint(ui.painter(), r, Icon::Calendar, ACCENT);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let until = (m.start - now) / 60_000;
+                let when = if until <= 0 { "en cours".to_string() } else if until < 60 { format!("dans {until} min") } else { format!("dans {}h{:02}", until / 60, until % 60) };
+                ui.label(RichText::new(format!("{} – {} · {when}", hm(m.start), hm(m.end))).font(reg(11.5)).color(SUB));
+                ui.label(RichText::new(short(&m.title, 36)).font(bold(15.0)));
+            });
+            if let Some(url) = m.join.clone() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if pill(ui, "Rejoindre", true, true).clicked() { sys::open_url(&url); } });
+            }
+        });
+    }
+
     fn peek(&mut self, ui: &mut egui::Ui) {
-        let Some(m) = self.media.get() else { self.worklog_block(ui, false); return; };
+        self.focus_block(ui);
+        self.meeting_row(ui);
+        ui.add_space(6.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(r, 0, Color32::from_rgb(26, 26, 30));
+        ui.add_space(6.0);
+        if let Some(m) = self.music() { self.media_block(ui, &m); }
+        self.worklog_block(ui, true);
+        ui.add_space(4.0);
+        let w = ui.available_width();
+        progress(ui, self.frac(), if self.paused() { FAINT } else { ACCENT }, w);
+        ui.add_space(8.0);
+        self.shelf(ui);
+    }
+
+    /// Rangée d'outils en bas du survol : notes, presse-papiers, agenda.
+    fn shelf(&mut self, ui: &mut egui::Ui) {
+        let notes = self.notes.list().len();
+        let clips = self.clips.store.lock().unwrap().items.len();
+        let meets = self.agenda().len();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (icon, label, n, view) in [(Icon::Note, "Notes", notes, View::Notes), (Icon::Clip, "Presse-papiers", clips, View::Clips), (Icon::Calendar, "Agenda", meets, View::Agenda)] {
+                let text = if n > 0 { format!("{label} · {n}") } else { label.to_string() };
+                if tool_chip(ui, icon, &text).clicked() { self.view = view; self.want_focus = true; self.clip_q.clear(); self.clip_sel = 0; self.clips.forget_target(); }
+            }
+            // liaison avec le planner : dernier passage de l'extension
+            let last = server::LAST_OK.load(std::sync::atomic::Ordering::Relaxed);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (txt, col) = if last == 0 { ("Planner pas encore vu".to_string(), FAINT) }
+                    else if now_ms() - last < 3 * 60_000 { ("Planner relié".to_string(), OK) }
+                    else { (format!("Planner vu {}", ago(now_ms() - last)), SUB) };
+                ui.label(RichText::new(txt).font(reg(11.5)).color(col));
+                let (d, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(d.center(), 3.5, col);
+            });
+        });
+    }
+
+    /// Réunions d'aujourd'hui (connues par le planner), dans l'ordre.
+    fn agenda(&self) -> Vec<Meeting> {
+        let d = Local::now().date_naive();
+        let a = Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).single().map(|t| t.timestamp_millis()).unwrap_or(0);
+        let mut v = self.plans.meetings_between(a, a + 86_400_000);
+        v.sort_by_key(|m| m.start);
+        v
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, title: &str, sub: &str) {
+        ui.horizontal(|ui| {
+            if icons::button(ui, Icon::Back, 14.0, "Retour").clicked() { self.view = View::Peek; }
+            ui.label(RichText::new(title).font(bold(17.0)));
+            ui.label(RichText::new(sub).font(reg(12.5)).color(SUB));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icons::button(ui, Icon::Close, 13.0, "Fermer (Échap)").clicked() { self.view = View::Collapsed; }
+            });
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.view = View::Collapsed; }
+    }
+
+    fn notes_view(&mut self, ui: &mut egui::Ui) {
+        self.header(ui, "Notes", "gardées sur ce PC");
+        ui.add_space(4.0);
+        let r = ui.add(egui::TextEdit::singleline(&mut self.note_text).hint_text(RichText::new("Une idée, un truc à ne pas oublier… (Entrée)").color(FAINT))
+            .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
+        if self.want_focus { r.request_focus(); self.want_focus = false; ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus); }
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.note_text.trim().is_empty() {
+            let t = std::mem::take(&mut self.note_text);
+            match self.notes.add(now_ms(), &t) { Ok(_) => {} Err(e) => self.toast(format!("Note non enregistrée : {e}"), WARN, 4.0) }
+            r.request_focus();
+        }
+        ui.add_space(4.0);
+        let list = self.notes.list();
+        if list.is_empty() { ui.label(RichText::new("Aucune note. Tape et Entrée : elle reste ici jusqu'à ce que tu la coches.").font(reg(13.0)).color(FAINT)); }
+        for n in list.into_iter().take(5) {
+            ui.horizontal(|ui| {
+                if icons::button(ui, Icon::Circle, 14.0, "Fait : retirer la note").clicked() { let _ = self.notes.remove(n.id); }
+                ui.label(RichText::new(short(&n.text, 52)).font(reg(14.0))).on_hover_text(&n.text);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::button(ui, Icon::Clip, 13.0, "Copier").clicked() && self.clips.copy(Paste::Text(n.text.clone()), false) { self.toast("Note copiée", OK, 1.5); }
+                    ui.label(RichText::new(hm(n.at)).font(reg(11.5)).color(FAINT));
+                });
+            });
+        }
+    }
+
+    fn thumb(&mut self, ctx: &egui::Context, c: &Clip) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.thumbs.get(&c.id) { return t.clone(); }
+        let path = self.clips.store.lock().unwrap().image_path(c);
+        let tex = path.and_then(|p| std::fs::read(p).ok()).and_then(|b| image::load_from_memory(&b).ok()).map(|im| {
+            let im = im.thumbnail(320, 180).to_rgba8();
+            let ci = egui::ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], im.as_raw());
+            ctx.load_texture(format!("clip{}", c.id), ci, egui::TextureOptions::LINEAR)
+        });
+        self.thumbs.insert(c.id, tex.clone());
+        tex
+    }
+
+    /// Historique du presse-papiers : recherche, filtres, épingles ; Entrée ou clic = recopier
+    /// (et coller dans la fenêtre d'avant si on est venu par Ctrl+Alt+V).
+    fn clips_view(&mut self, ui: &mut egui::Ui) {
+        let paste = self.clips.has_target();
+        self.header(ui, "Presse-papiers", if paste { "Entrée colle dans ta fenêtre" } else { "clic = copier · Ctrl+Alt+V partout" });
+        if !self.cfg.clipboard {
+            ui.label(RichText::new("Désactivé dans config.json (clipboard: false).").font(reg(13.0)).color(FAINT));
+            return;
+        }
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.clip_q).hint_text(RichText::new("Rechercher…").color(FAINT))
+                .font(reg(14.0)).desired_width(220.0).margin(vec2(10.0, 6.0)));
+            if self.want_focus { r.request_focus(); self.want_focus = false; }
+            if r.changed() { self.clip_sel = 0; }
+            ui.add_space(4.0);
+            for (f, label) in [(ClipFilter::All, "Tout"), (ClipFilter::Text, "Texte"), (ClipFilter::Images, "Images"), (ClipFilter::Pinned, "Épinglés")] {
+                let on = self.clip_filter == f;
+                let b = egui::Button::new(RichText::new(label).font(reg(12.5)).color(if on { Color32::BLACK } else { SUB })).fill(if on { INK } else { FIELD }).corner_radius(13);
+                if ui.add(b).clicked() { self.clip_filter = f; self.clip_sel = 0; }
+            }
+        });
+        ui.add_space(4.0);
+        let list = self.clips.store.lock().unwrap().view(&self.clip_q, self.clip_filter);
+        if list.is_empty() {
+            ui.label(RichText::new(if self.clip_q.is_empty() { "Rien encore : copie un texte ou fais une capture (Win+Maj+S), il apparaîtra ici." } else { "Aucun résultat." }).font(reg(13.0)).color(FAINT));
+            return;
+        }
+        let n = list.len();
+        let (up, down, enter) = ui.input(|i| (i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::Enter)));
+        if down { self.clip_sel = (self.clip_sel + 1).min(n - 1); }
+        if up { self.clip_sel = self.clip_sel.saturating_sub(1); }
+        self.clip_sel = self.clip_sel.min(n - 1);
+        let mut pick: Option<Clip> = None;
+        let mut pin: Option<(u64, bool)> = None;
+        let mut del: Option<u64> = None;
+        let now = now_ms();
+        egui::ScrollArea::vertical().id_salt("clips").max_height(ui.available_height() - 40.0).auto_shrink([false, false]).show(ui, |ui| {
+            for (i, c) in list.iter().enumerate() {
+                let sel = i == self.clip_sel;
+                let thumb = if c.is_image() { self.thumb(ui.ctx(), c) } else { None };
+                let row = ui.horizontal(|ui| {
+                    ui.set_min_height(if c.is_image() { 64.0 } else { 30.0 });
+                    match &c.data {
+                        ClipData::Image { w, h, .. } => {
+                            match thumb {
+                                Some(t) => { ui.add(egui::Image::new(&t).max_size(vec2(110.0, 60.0)).corner_radius(6)); }
+                                None => { ui.label(RichText::new("🖼").font(reg(20.0))); }
+                            }
+                            ui.vertical(|ui| {
+                                ui.add_space(10.0);
+                                ui.label(RichText::new("Image").font(bold(14.0)));
+                                ui.label(RichText::new(format!("{w} × {h}")).font(reg(12.0)).color(SUB));
+                            });
+                        }
+                        ClipData::Text { text } => {
+                            let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let lines = text.lines().count();
+                            ui.label(RichText::new(short(&one, 58)).font(reg(14.0))).on_hover_text(short(text, 600));
+                            if lines > 1 { ui.label(RichText::new(format!("{lines} lignes")).font(reg(11.5)).color(FAINT)); }
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if icons::button(ui, Icon::Close, 10.0, "Retirer").clicked() { del = Some(c.id); }
+                        let pin_tip = if c.pinned { "Désépingler" } else { "Épingler (gardé, jamais effacé)" };
+                        if icons::button(ui, Icon::Target, 13.0, pin_tip).clicked() { pin = Some((c.id, !c.pinned)); }
+                        if c.pinned { ui.label(RichText::new("épinglé").font(reg(11.5)).color(ACCENT)); }
+                        else { ui.label(RichText::new(ago(now - c.at)).font(reg(11.5)).color(FAINT)); }
+                    });
+                }).response;
+                let row = ui.interact(row.rect, ui.scope_id().with(("clip", c.id)), egui::Sense::click());
+                if row.hovered() { self.clip_sel = i; }
+                if sel || row.hovered() { ui.painter().rect_filled(row.rect.expand2(vec2(6.0, 2.0)), 8, Color32::from_white_alpha(12)); }
+                if sel && (up || down) { row.scroll_to_me(None); }
+                if row.clicked() { pick = Some(c.clone()); }
+            }
+        });
+        if enter && pick.is_none() { pick = list.get(self.clip_sel).cloned(); }
+        if let Some((id, p)) = pin { self.clips.store.lock().unwrap().set_pinned(id, p); }
+        if let Some(id) = del { self.clips.store.lock().unwrap().remove(id); self.thumbs.remove(&id); }
+        if let Some(c) = pick {
+            let what = match &c.data {
+                ClipData::Text { text } => Paste::Text(text.clone()),
+                ClipData::Image { .. } => match self.clips.store.lock().unwrap().image_path(&c) { Some(p) => Paste::Png(p), None => return },
+            };
+            let label = c.text().map(|t| short(t, 30)).unwrap_or_else(|| "image".into());
+            if self.clips.copy(what, paste) { self.toast(if paste { format!("Collé · {label}") } else { format!("Copié · {label}") }, OK, 1.5); self.view = View::Collapsed; }
+            else { self.toast("Copie impossible", WARN, 2.0); }
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{n} élément{} · ↑↓ puis Entrée", if n > 1 { "s" } else { "" })).font(reg(11.5)).color(FAINT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if pill(ui, "Tout effacer (sauf épinglés)", false, true).clicked() { self.clips.store.lock().unwrap().clear(); self.thumbs.clear(); }
+            });
+        });
+    }
+
+    fn agenda_view(&mut self, ui: &mut egui::Ui) {
+        let list = self.agenda();
+        let now = now_ms();
+        let left = list.iter().filter(|m| m.end > now).count();
+        self.header(ui, "Aujourd'hui", &format!("{left} réunion{} à venir", if left > 1 { "s" } else { "" }));
+        ui.add_space(4.0);
+        if list.is_empty() { ui.label(RichText::new("Aucune réunion connue. Le planner les envoie depuis ton agenda Outlook.").font(reg(13.0)).color(FAINT)); }
+        for m in list.into_iter().take(8) {
+            let past = m.end <= now;
+            let live = m.start <= now && now < m.end;
+            ui.horizontal(|ui| {
+                ui.set_min_height(28.0);
+                let col = if past { FAINT } else if live { PINK } else { ACCENT };
+                let (d, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().circle_filled(d.center(), 4.0, col);
+                ui.label(RichText::new(format!("{} – {}", hm(m.start), hm(m.end))).font(reg(13.0)).color(if past { FAINT } else { SUB }));
+                ui.label(RichText::new(short(&m.title, 34)).font(if past { reg(14.0) } else { bold(14.0) }).color(if past { FAINT } else { INK }));
+                if let (false, Some(url)) = (past, m.join.clone()) {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if pill(ui, "Rejoindre", live, true).clicked() { sys::open_url(&url); } });
+                }
+            });
+        }
+    }
+
+    fn media_block(&mut self, ui: &mut egui::Ui, m: &Media) {
+        let m = m.clone();
         let art = self.art_texture(ui.ctx(), &m);
         // lecture en cours
         ui.horizontal(|ui| {
@@ -469,12 +903,28 @@ impl App {
             if icons::button(ui, if m.playing { Icon::Pause } else { Icon::Play }, 26.0, "Lecture / pause").clicked() { self.media.send(MediaCmd::Toggle); }
             if icons::button(ui, Icon::Next, 22.0, "Suivant").clicked() { self.media.send(MediaCmd::Next); }
         });
-        // séparateur fin puis la question
         ui.add_space(4.0);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
         ui.painter().rect_filled(r, 0, Color32::from_rgb(26, 26, 30));
-        ui.add_space(4.0);
-        self.worklog_block(ui, true);
+        ui.add_space(6.0);
+    }
+
+    fn meeting(&mut self, ui: &mut egui::Ui) {
+        let Some((m, _)) = self.meeting_card.clone() else { self.view = View::Collapsed; return };
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), egui::Sense::hover());
+            icons::paint(ui.painter(), r, Icon::Calendar, ACCENT);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(format!("C'est l'heure · {} – {}", hm(m.start), hm(m.end))).font(reg(12.5)).color(SUB));
+                ui.label(RichText::new(short(&m.title, 34)).font(bold(17.0)));
+            });
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if let Some(url) = &m.join { if pill(ui, "Rejoindre", true, true).clicked() { sys::open_url(url); self.view = View::Collapsed; self.meeting_card = None; } }
+            if pill(ui, "Plus tard", false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.view = View::Collapsed; self.meeting_card = None; }
+        });
     }
 
     fn ask(&mut self, ui: &mut egui::Ui) {
@@ -488,13 +938,15 @@ impl App {
         ui.add_space(6.0);
         let r = ui.add(egui::TextEdit::singleline(&mut self.text).hint_text(RichText::new("ABC-123 revue de la MR, ou texte libre").color(FAINT))
             .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
-        if !r.has_focus() { r.request_focus(); ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus); }
+        // le champ prend le focus une fois ; la fenêtre ne vole pas le clavier : elle le prend quand on survole l'encoche
+        if self.want_focus { r.request_focus(); self.want_focus = false; }
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         let mut pick: Option<String> = None;
         let planned: Vec<String> = self.planned().iter().filter(|t| !t.done).map(App::task_label).collect();
-        let recent: Vec<String> = self.queue.recent_texts(&self.history, 6).into_iter().filter(|t| !planned.contains(t)).collect();
+        let mut recent: Vec<String> = self.plans.meetings_between(self.sched.since, self.ask_end).into_iter().map(|m| format!("Réunion : {}", m.title)).collect();
+        recent.extend(self.queue.recent_texts(&self.history, 6).into_iter().filter(|t| !planned.contains(t)));
         ui.add_space(4.0);
         egui::ScrollArea::horizontal().id_salt("chips").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -527,7 +979,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new("Aujourd'hui").font(bold(17.0)));
-                ui.label(RichText::new(format!("{left} tâche{} à faire sur {}", if left > 1 { "s" } else { "" }, list.len())).font(reg(13.0)).color(SUB));
+                ui.label(RichText::new(format!("{left} à faire sur {} · clique une tâche pour la mettre en cours", list.len())).font(reg(13.0)).color(SUB));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill(ui, "OK", true, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) { self.view = View::Collapsed; }
@@ -535,7 +987,8 @@ impl App {
         });
         ui.add_space(6.0);
         for t in list.into_iter().take(7) {
-            ui.horizontal(|ui| {
+            let label = App::task_label(&t);
+            let row = ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
                 icons::paint(ui.painter(), r, if t.done { Icon::Check } else { Icon::Circle }, if t.done { OK } else { SUB });
                 if !t.key.starts_with('@') { ui.label(RichText::new(&t.key).font(bold(13.5)).color(if t.done { FAINT } else { ACCENT })); }
@@ -546,12 +999,20 @@ impl App {
                         ui.label(RichText::new(format!("{}h{:02}", sec / 3600, (sec % 3600) / 60)).font(reg(13.0)).color(SUB));
                     });
                 }
-            });
+            }).response;
+            let row = ui.interact(row.rect, ui.scope_id().with(("tache", &label)), egui::Sense::click());
+            if row.hovered() { ui.painter().rect_filled(row.rect.expand2(vec2(8.0, 1.0)), 8, Color32::from_white_alpha(10)); }
+            if row.clicked() && !t.done {
+                self.focus.set_current(&label);
+                self.toast(format!("En cours : {}", short(&label, 36)), ACCENT, 2.0);
+                self.view = View::Collapsed;
+            }
         }
     }
 }
 
 fn main() -> eframe::Result {
+    if !region::first_instance() { return Ok(()); }
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
     let cfg = Config::load_or_create(&dir.join("config.json"));
@@ -562,7 +1023,7 @@ fn main() -> eframe::Result {
         Err(e) => format!("port {} indisponible : {e}", cfg.port),
     };
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Perch").with_decorations(false).with_transparent(true).with_has_shadow(false)
+        viewport: egui::ViewportBuilder::default().with_title("Perch").with_decorations(false).with_transparent(!cfg!(windows)).with_has_shadow(false)
             .with_always_on_top().with_taskbar(false).with_resizable(false).with_inner_size(WIN).with_position(pos2(400.0, 0.0)),
         ..Default::default()
     };

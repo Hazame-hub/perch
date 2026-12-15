@@ -2,7 +2,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Icon { Play, Pause, Next, Prev, Edit, List, Break, Check, Circle }
+pub enum Icon { Play, Pause, Next, Prev, Edit, List, Break, Check, Circle, Stop, Calendar, Target, Note, Clip, Back, Close }
 
 fn tri(p: &egui::Painter, a: Pos2, b: Pos2, c: Pos2, col: Color32) {
     p.add(Shape::convex_polygon(vec![a, b, c], col, Stroke::NONE));
@@ -55,6 +55,45 @@ pub fn paint(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.add(Shape::line(vec![c + vec2(-0.30 * s, 0.0), c + vec2(-0.08 * s, 0.24 * s), c + vec2(0.34 * s, -0.26 * s)], Stroke::new(0.12 * s, col)));
         }
         Icon::Circle => { p.circle_stroke(c, 0.30 * s, Stroke::new(0.08 * s, col)); }
+        Icon::Stop => { p.rect_filled(Rect::from_center_size(c, vec2(0.56 * s, 0.56 * s)), 0.10 * s, col); }
+        Icon::Calendar => {
+            let b = Rect::from_center_size(c + vec2(0.0, 0.04 * s), vec2(0.72 * s, 0.64 * s));
+            p.rect_stroke(b, 0.10 * s, Stroke::new(0.07 * s, col), egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(b.min, pos2(b.max.x, b.min.y + 0.18 * s)), 0.08 * s, col);
+            for dx in [-0.18f32, 0.18] { p.line_segment([c + vec2(dx * s, -0.40 * s), c + vec2(dx * s, -0.24 * s)], Stroke::new(0.07 * s, col)); }
+        }
+        Icon::Note => {
+            // feuille avec lignes
+            let b = Rect::from_center_size(c, vec2(0.62 * s, 0.76 * s));
+            p.rect_stroke(b, 0.10 * s, Stroke::new(0.07 * s, col), egui::StrokeKind::Middle);
+            for k in 0..3 {
+                let y = b.top() + (0.22 + 0.18 * k as f32) * s;
+                let w = if k == 2 { 0.22 } else { 0.36 };
+                p.line_segment([pos2(b.left() + 0.13 * s, y), pos2(b.left() + (0.13 + w) * s, y)], Stroke::new(0.07 * s, col));
+            }
+        }
+        Icon::Clip => {
+            // presse-papiers : planchette + pince
+            let b = Rect::from_center_size(c + vec2(0.0, 0.05 * s), vec2(0.62 * s, 0.72 * s));
+            p.rect_stroke(b, 0.10 * s, Stroke::new(0.07 * s, col), egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_center_size(pos2(c.x, b.top()), vec2(0.30 * s, 0.16 * s)), 0.05 * s, col);
+            for k in 0..2 {
+                let y = b.top() + (0.28 + 0.18 * k as f32) * s;
+                p.line_segment([pos2(b.left() + 0.14 * s, y), pos2(b.right() - 0.14 * s, y)], Stroke::new(0.06 * s, col));
+            }
+        }
+        Icon::Back => {
+            p.add(Shape::line(vec![c + vec2(0.12 * s, -0.28 * s), c + vec2(-0.16 * s, 0.0), c + vec2(0.12 * s, 0.28 * s)], Stroke::new(0.10 * s, col)));
+        }
+        Icon::Close => {
+            for d in [vec2(0.24, 0.24), vec2(0.24, -0.24)] {
+                p.line_segment([c - d * s, c + d * s], Stroke::new(0.09 * s, col));
+            }
+        }
+        Icon::Target => {
+            p.circle_stroke(c, 0.36 * s, Stroke::new(0.07 * s, col));
+            p.circle_filled(c, 0.12 * s, col);
+        }
     }
 }
 

@@ -151,3 +151,245 @@ impl MediaWatch {
     pub fn get(&self) -> Option<Media> { self.now.lock().unwrap().clone() }
     pub fn send(&self, c: MediaCmd) { if let Some(t) = &self.tx { let _ = t.send(c); } }
 }
+
+/// Ouvre une adresse https dans l'application par défaut (navigateur, Teams…). Rien d'autre n'est accepté.
+pub fn open_url(url: &str) {
+    if !url.starts_with("https://") { return; }
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let _ = ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL);
+    }
+    #[cfg(not(windows))]
+    { let _ = std::process::Command::new("xdg-open").arg(url).spawn(); }
+}
+
+/// Presse-papiers : surveille textes et images copiés (captures d'écran comprises) et permet d'en recopier un,
+/// ou de le coller directement dans la fenêtre d'où l'on vient (raccourci Ctrl+Alt+V).
+/// Les contenus que les gestionnaires de mots de passe marquent « à ne pas surveiller » sont ignorés.
+#[derive(Clone)]
+pub struct ClipWatch {
+    pub store: Arc<Mutex<perch::worklog::notes::ClipStore>>,
+    /// Le raccourci a été pressé : l'appli ouvre l'historique.
+    pub summoned: Arc<std::sync::atomic::AtomicBool>,
+    /// Fenêtre active au moment du raccourci, pour y coller ensuite.
+    prev: Arc<std::sync::atomic::AtomicIsize>,
+}
+
+pub enum Paste { Text(String), Png(std::path::PathBuf) }
+
+impl ClipWatch {
+    pub fn start(enabled: bool, dir: std::path::PathBuf, wake: impl Fn() + Send + 'static) -> ClipWatch {
+        use perch::worklog::notes::ClipStore;
+        let store = Arc::new(Mutex::new(ClipStore::open(if enabled { Some(dir) } else { None })));
+        if let Ok(demo) = std::env::var("PERCH_DEMO_CLIPS") {
+            let mut c = store.lock().unwrap();
+            let now = chrono::Local::now().timestamp_millis();
+            for (i, t) in demo.split('|').rev().enumerate() {
+                if let Some(path) = t.strip_prefix("img:") {
+                    if let Ok(b) = std::fs::read(path) { if let Ok(im) = image::load_from_memory(&b) { c.push_image(now - 60_000 * (9 - i as i64), &b, im.width(), im.height(), perch::worklog::notes::hash(&b)); } }
+                } else { c.push_text(now - 60_000 * (9 - i as i64), t); }
+            }
+        }
+        let w = ClipWatch { store, summoned: Arc::default(), prev: Arc::default() };
+        #[cfg(windows)]
+        if enabled {
+            let (c, summoned, prev) = (w.store.clone(), w.summoned.clone(), w.prev.clone());
+            let _ = std::thread::Builder::new().name("perch-clip".into()).spawn(move || win::watch(c, summoned, prev, wake));
+        }
+        #[cfg(not(windows))]
+        let _ = (enabled, wake);
+        w
+    }
+    /// Recopie l'élément dans le presse-papiers ; s'il a été appelé par le raccourci, le colle dans la fenêtre d'avant.
+    pub fn copy(&self, p: Paste, paste: bool) -> bool {
+        let ok = match &p {
+            Paste::Text(t) => clip_write_text(t),
+            Paste::Png(path) => std::fs::read(path).ok().and_then(|b| image::load_from_memory(&b).ok()).is_some_and(|im| clip_write_image(&im.to_rgba8())),
+        };
+        let prev = self.prev.swap(0, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(windows)]
+        if ok && paste && prev != 0 { win::paste_into(prev); }
+        let _ = (paste, prev);
+        ok
+    }
+    pub fn forget_target(&self) { self.prev.store(0, std::sync::atomic::Ordering::SeqCst); }
+    pub fn has_target(&self) -> bool { self.prev.load(std::sync::atomic::Ordering::SeqCst) != 0 }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use perch::worklog::notes::ClipStore;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use windows::Win32::Foundation::{HGLOBAL, HWND};
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+
+    pub const CF_UNICODETEXT: u32 = 13;
+    pub const CF_DIB: u32 = 8;
+    const HOTKEY: i32 = 0x5045;
+
+    pub fn watch(store: Arc<Mutex<ClipStore>>, summoned: Arc<AtomicBool>, prev: Arc<AtomicIsize>, wake: impl Fn()) {
+        // Ctrl+Alt+V : ouvre l'historique (la file de messages de ce fil reçoit WM_HOTKEY)
+        let hot = unsafe { RegisterHotKey(None, HOTKEY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V' as u32).is_ok() };
+        let _ = hot;
+        let mut seq = 0u32;
+        let mut n = 0u32;
+        loop {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY {
+                        prev.store(GetForegroundWindow().0 as isize, Ordering::SeqCst);
+                        summoned.store(true, Ordering::SeqCst);
+                        wake();
+                    }
+                }
+            }
+            if n % 14 == 0 {
+                let s = unsafe { GetClipboardSequenceNumber() };
+                if s != seq {
+                    seq = s;
+                    let now = chrono::Local::now().timestamp_millis();
+                    let added = match read() {
+                        Some(Got::Text(t)) => store.lock().unwrap().push_text(now, &t),
+                        Some(Got::Image(rgba)) => {
+                            let h = perch::worklog::notes::hash(rgba.as_raw());
+                            let mut png = Vec::new();
+                            let ok = image::DynamicImage::ImageRgba8(rgba.clone()).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_ok();
+                            ok && store.lock().unwrap().push_image(now, &png, rgba.width(), rgba.height(), h)
+                        }
+                        None => false,
+                    };
+                    if added { wake(); }
+                }
+            }
+            n = n.wrapping_add(1);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    enum Got { Text(String), Image(image::RgbaImage) }
+
+    fn open() -> bool {
+        for _ in 0..5 { if unsafe { OpenClipboard(None).is_ok() } { return true; } std::thread::sleep(std::time::Duration::from_millis(30)); }
+        false
+    }
+
+    fn read() -> Option<Got> {
+        unsafe {
+            let excl = [RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")), RegisterClipboardFormatW(w!("Clipboard Viewer Ignore"))];
+            if excl.iter().any(|&f| f != 0 && IsClipboardFormatAvailable(f).is_ok()) { return None; }
+            let text = IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok();
+            let dib = IsClipboardFormatAvailable(CF_DIB).is_ok();
+            if !text && !dib { return None; }
+            if !open() { return None; }
+            let mut out = None;
+            let fmt = if text { CF_UNICODETEXT } else { CF_DIB };
+            if let Ok(h) = GetClipboardData(fmt) {
+                let g = HGLOBAL(h.0);
+                let p = GlobalLock(g) as *const u8;
+                if !p.is_null() {
+                    let size = GlobalSize(g);
+                    let bytes = std::slice::from_raw_parts(p, size);
+                    out = if text {
+                        let w: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                        Some(Got::Text(String::from_utf16_lossy(&w)))
+                    } else { dib_to_rgba(bytes).map(Got::Image) };
+                    let _ = GlobalUnlock(g);
+                }
+            }
+            let _ = CloseClipboard();
+            out
+        }
+    }
+
+    /// DIB (BITMAPINFOHEADER + pixels) → RGBA. 24 et 32 bits, sans compression ou avec masques.
+    pub fn dib_to_rgba(b: &[u8]) -> Option<image::RgbaImage> {
+        if b.len() < 40 { return None; }
+        let u32le = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        let hsize = u32le(0) as usize;
+        let w = u32le(4) as i32;
+        let h = u32le(8) as i32;
+        let bpp = u16::from_le_bytes([b[14], b[15]]);
+        let comp = u32le(16);
+        if w <= 0 || h == 0 || w > 16_384 || h.abs() > 16_384 || !(bpp == 24 || bpp == 32) || !(comp == 0 || comp == 3) { return None; }
+        let (w, top_down, h) = (w as u32, h < 0, h.unsigned_abs());
+        let masks = if comp == 3 && hsize == 40 { 12 } else { 0 };
+        let off = hsize + masks;
+        let stride = ((w * bpp as u32 + 31) / 32 * 4) as usize;
+        if b.len() < off + stride * h as usize { return None; }
+        let mut img = image::RgbaImage::new(w, h);
+        let mut any_alpha = false;
+        for y in 0..h {
+            let row = if top_down { y } else { h - 1 - y } as usize;
+            let r = &b[off + row * stride..];
+            for x in 0..w as usize {
+                let px = if bpp == 32 { [r[x * 4 + 2], r[x * 4 + 1], r[x * 4], r[x * 4 + 3]] } else { [r[x * 3 + 2], r[x * 3 + 1], r[x * 3], 255] };
+                any_alpha |= bpp == 32 && px[3] != 0;
+                img.put_pixel(x as u32, y, image::Rgba(px));
+            }
+        }
+        // beaucoup d'applis laissent l'alpha à 0 en 32 bits : l'image est alors opaque
+        if bpp == 32 && !any_alpha { for p in img.pixels_mut() { p.0[3] = 255; } }
+        Some(img)
+    }
+
+    pub fn write(fmt: u32, data: &[u8]) -> bool {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+        unsafe {
+            if !open() { return false; }
+            let ok = (|| {
+                EmptyClipboard().ok()?;
+                let g = GlobalAlloc(GMEM_MOVEABLE, data.len()).ok()?;
+                let p = GlobalLock(g) as *mut u8;
+                if p.is_null() { return None; }
+                std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+                let _ = GlobalUnlock(g);
+                SetClipboardData(fmt, Some(HANDLE(g.0))).ok()
+            })().is_some();
+            let _ = CloseClipboard();
+            ok
+        }
+    }
+
+    /// Revient dans la fenêtre d'avant et y envoie Ctrl+V.
+    pub fn paste_into(prev: isize) {
+        std::thread::spawn(move || unsafe {
+            let _ = SetForegroundWindow(HWND(prev as *mut _));
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let key = |vk: VIRTUAL_KEY, up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } } };
+            let seq = [key(VK_CONTROL, false), key(VK_V, false), key(VK_V, true), key(VK_CONTROL, true)];
+            SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
+        });
+    }
+}
+
+#[cfg(windows)]
+fn clip_write_text(text: &str) -> bool {
+    let wide: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
+    win::write(win::CF_UNICODETEXT, &wide)
+}
+#[cfg(windows)]
+fn clip_write_image(img: &image::RgbaImage) -> bool {
+    // DIB 32 bits, de bas en haut
+    let (w, h) = img.dimensions();
+    let mut d = Vec::with_capacity(40 + (w * h * 4) as usize);
+    for v in [40u32, w, h] { d.extend_from_slice(&v.to_le_bytes()); }
+    d.extend_from_slice(&1u16.to_le_bytes());
+    d.extend_from_slice(&32u16.to_le_bytes());
+    for v in [0u32, w * h * 4, 2835, 2835, 0, 0] { d.extend_from_slice(&v.to_le_bytes()); }
+    for y in (0..h).rev() { for x in 0..w { let p = img.get_pixel(x, y).0; d.extend_from_slice(&[p[2], p[1], p[0], p[3]]); } }
+    win::write(win::CF_DIB, &d)
+}
+#[cfg(not(windows))]
+fn clip_write_text(_: &str) -> bool { false }
+#[cfg(not(windows))]
+fn clip_write_image(_: &image::RgbaImage) -> bool { false }
