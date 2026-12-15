@@ -89,7 +89,8 @@ fn serveur_refuse_les_pages_web() {
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("Origin", "chrome-extension://abcdefghijklmnop")], "").0, 403); // sans X-WLP
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1"), ("Origin", "https://evil.example")], "").0, 403);
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1"), ("Origin", "chrome-extension://autreextension")], "").0, 403);
-    assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1")], "").0, 403);
+    // sans Origin (extension avec permission d'hôte) : admis, une page web envoie toujours Origin
+    assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1")], "").0, 200);
     assert_eq!(http(p, "OPTIONS", "/wlp/v1/ack", &[("Origin", "https://evil.example")], "").0, 403);
     assert_eq!(http(p, "GET", "/wlp/v1/entries", EXT, "").0, 200);
     assert_eq!(q.pending().len(), 1);

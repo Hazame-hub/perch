@@ -82,7 +82,7 @@ pub fn first_instance() -> bool {
     unsafe {
         match CreateMutexW(None, true, w!("Local\\PerchNotchSingleInstance")) {
             // le handle reste ouvert jusqu'à la fin du processus
-            Ok(h) => { let first = GetLastError() != ERROR_ALREADY_EXISTS; std::mem::forget(h); first }
+            Ok(h) => { let first = GetLastError() != ERROR_ALREADY_EXISTS; let _ = h; first }
             Err(_) => true,
         }
     }
