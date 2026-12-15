@@ -271,7 +271,7 @@ pub fn calendar_day(p: &egui::Painter, r: Rect, col: Color32, day: u32, month: &
         p.rect_filled(rect, rad, Color32::from_rgb(245, 245, 247));
         p.rect_filled(Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + head)), egui::CornerRadius { nw: rad as u8, ne: rad as u8, sw: 0, se: 0 }, col);
         if rect.height() > head + 4.0 {
-            p.text(pos2(rect.center().x, rect.min.y + head / 2.0), egui::Align2::CENTER_CENTER, month, egui::FontId::proportional(0.17 * s), Color32::WHITE);
+            p.text(pos2(rect.center().x, rect.min.y + head / 2.0), egui::Align2::CENTER_CENTER, super::lang::tr(month), egui::FontId::proportional(0.17 * s), Color32::WHITE);
             p.text(pos2(rect.center().x, rect.min.y + head + (rect.height() - head) / 2.0), egui::Align2::CENTER_CENTER, txt,
                    egui::FontId::proportional(0.42 * s * (rect.height() / b.height()).clamp(0.2, 1.0)), Color32::from_rgb(28, 28, 30));
         }

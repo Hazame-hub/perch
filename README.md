@@ -56,6 +56,10 @@ Pour que la branche apparaisse dans le titre, ajouter dans `settings.json` de VS
 "window.title": "${activeEditorShort}${separator}${rootName}${separator}${activeRepositoryBranchName}${separator}${remoteName}${separator}${appName}"
 ```
 
+## English interface
+
+Settings → « Interface en anglais » switches the whole notch to English (option `english` in config.json).
+
 ## Coder
 
 Réglages → Coder : adresse `https://…` de l'instance et un jeton (`coder tokens create`). Le jeton est chiffré par Windows (DPAPI, lié à ton compte Windows) avant d'être écrit dans `config.json`, n'est jamais affiché et n'est envoyé qu'à cette adresse. L'accueil montre tes espaces (en marche, heure d'arrêt) avec « +1 h » ; 15 min avant un arrêt automatique, l'encoche prévient.

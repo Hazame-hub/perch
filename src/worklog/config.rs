@@ -33,6 +33,8 @@ pub struct Config {
     /// Coder : adresse https de l'instance et jeton de session chiffré par Windows (DPAPI, « dpapi:… »).
     pub coder_url: String,
     pub coder_token: String,
+    /// Interface en anglais (sinon français).
+    pub english: bool,
     /// Guide de démarrage déjà vu.
     pub onboarded: bool,
     /// Ouvrir la grande question tout de suite (false : un petit rappel discret dans l'encoche, la question s'ouvre au survol).
@@ -100,7 +102,7 @@ pub struct Place { pub name: String, pub lat: f64, pub lon: f64 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), hotkey_work: "Ctrl+Alt+W".into(), hotkey_task: "Ctrl+Alt+T".into(), hotkey_pause: "Ctrl+Alt+P".into(), onboarded: false, coder_url: String::new(), coder_token: String::new(), update_check: true, notify: true, notify_port: super::notify::DEFAULT_PORT, ask_popup: false, ide: true, ide_nudge: true,
+        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), hotkey_work: "Ctrl+Alt+W".into(), hotkey_task: "Ctrl+Alt+T".into(), hotkey_pause: "Ctrl+Alt+P".into(), onboarded: false, english: false, coder_url: String::new(), coder_token: String::new(), update_check: true, notify: true, notify_port: super::notify::DEFAULT_PORT, ask_popup: false, ide: true, ide_nudge: true,
                hide_fullscreen: true, calls: true, hud: true, gestures: true, notifications: true, bluetooth: true, stats: true,
                screen: "primary".into(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
                theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,

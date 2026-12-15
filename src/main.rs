@@ -53,6 +53,7 @@ fn hm(ms: i64) -> String { Local.timestamp_millis_opt(ms).single().map(|d| d.for
 fn today() -> String { Local::now().format("%Y-%m-%d").to_string() }
 fn ago(ms: i64) -> String {
     let m = ms.max(0) / 60_000;
+    if ui::lang::is_en() { return if m < 1 { "just now".into() } else if m < 60 { format!("{m} min ago") } else if m < 24 * 60 { format!("{} h ago", m / 60) } else { format!("{} d ago", m / 1440) }; }
     if m < 1 { "à l'instant".into() } else if m < 60 { format!("il y a {m} min") } else if m < 24 * 60 { format!("il y a {} h", m / 60) } else { format!("il y a {} j", m / 1440) }
 }
 fn mmss(s: f64) -> String { let s = s.max(0.0) as i64; format!("{}:{:02}", s / 60, s % 60) }
@@ -237,7 +238,7 @@ impl App {
     /// l'animation n'est pas finie.
     fn island(&mut self, icon: Icon, text: impl Into<String>, color: Color32) {
         let now = Instant::now();
-        self.toast = Some(Toast { text: text.into(), color, until: now + Duration::from_millis(1900), icon: Some(icon), born: now });
+        self.toast = Some(Toast { text: tr(text), color, until: now + Duration::from_millis(1900), icon: Some(icon), born: now });
         // une question ou une carte de réunion ouverte n'est jamais fermée par une animation
         if matches!(self.view, View::Collapsed | View::Peek) {
             self.view = View::Collapsed;
@@ -247,7 +248,7 @@ impl App {
     /// Événement de fond (réunion, objectif atteint) : même pastille animée, montrée dès que l'encoche est repliée.
     fn badge(&mut self, icon: Icon, text: impl Into<String>, color: Color32, secs: f32) {
         let now = Instant::now();
-        let text = text.into();
+        let text = tr(text);
         // une autre alerte est encore à l'écran : celle-ci attend son tour (sauf si c'est la même)
         if let Some(t) = &self.toast && t.icon.is_some() && t.until > now + Duration::from_millis(400) && t.text != text {
             if self.m.queue.len() < 6 && !self.m.queue.iter().any(|q| q.1 == text) { self.m.queue.push_back((icon, text, color, secs)); }
@@ -257,7 +258,7 @@ impl App {
         self.toast = Some(Toast { text: text.into(), color, until: now + Duration::from_secs_f32(secs), icon: Some(icon), born: now });
     }
     fn toast(&mut self, text: impl Into<String>, color: Color32, secs: f32) {
-        self.toast = Some(Toast { text: text.into(), color, until: Instant::now() + Duration::from_secs_f32(secs), icon: None, born: Instant::now() });
+        self.toast = Some(Toast { text: tr(text), color, until: Instant::now() + Duration::from_secs_f32(secs), icon: None, born: Instant::now() });
     }
     fn set_working(&mut self, on: bool) {
         if on == self.working { return; }
@@ -451,7 +452,7 @@ impl App {
             View::Shelf => vec2(560.0, self.shelf_h()),
             View::Launcher => vec2(620.0, self.launcher_h()),
             View::Mirror => vec2(520.0, 420.0),
-            View::Settings => vec2(660.0, 430.0),
+            View::Settings => vec2(660.0, 478.0),
             View::Remind => vec2(540.0, self.remind_h()),
             View::Summary => vec2(520.0, self.summary_h()),
             View::NewTask => vec2(560.0, self.new_task_h()),
@@ -575,6 +576,7 @@ fn bars(ui: &mut egui::Ui, playing: bool, h: f32, color: Color32) {
 
 /// Petit bouton d'outil : icône + libellé, fond gris discret.
 fn tool_chip(ui: &mut egui::Ui, icon: Icon, text: &str) -> egui::Response {
+    let text = &tr(text);
     let galley = ui.painter().layout_no_wrap(text.to_string(), reg(13.0), INK);
     let size = vec2(if text.is_empty() { 38.0 } else { galley.size().x + 44.0 }, 30.0);
     let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -587,9 +589,16 @@ fn tool_chip(ui: &mut egui::Ui, icon: Icon, text: &str) -> egui::Response {
     resp
 }
 
+/// Texte affiché (traduit si l'interface est en anglais).
+fn rt(s: impl Into<String>) -> RichText { RichText::new(ui::lang::tr(s)) }
+fn tr(s: impl Into<String>) -> String { ui::lang::tr(s) }
+/// Bulle d'aide traduite.
+trait HoverTr { fn hover_tr(self, t: impl Into<String>) -> Self; }
+impl HoverTr for egui::Response { fn hover_tr(self, t: impl Into<String>) -> Self { self.on_hover_text(tr(t)) } }
+
 fn pill(ui: &mut egui::Ui, text: &str, primary: bool, enabled: bool) -> egui::Response {
     let (fg, bg) = if primary { (Color32::BLACK, INK) } else { (INK, FIELD) };
-    let b = egui::Button::new(RichText::new(text).font(if primary { bold(13.5) } else { reg(13.5) }).color(fg)).fill(bg).corner_radius(16).min_size(vec2(0.0, 30.0));
+    let b = egui::Button::new(rt(text).font(if primary { bold(13.5) } else { reg(13.5) }).color(fg)).fill(bg).corner_radius(16).min_size(vec2(0.0, 30.0));
     ui.add_enabled(enabled, b)
 }
 
@@ -778,7 +787,7 @@ impl App {
                 // texte : glisse de la gauche en fondu, juste après le badge
                 let k = smooth(((age - 0.32) / 0.35).clamp(0.0, 1.0));
                 ui.add_space(6.0 - 14.0 * (1.0 - k));
-                ui.scope(|ui| { ui.set_opacity(k); ui.label(RichText::new(text).font(bold(14.0)).color(INK)); });
+                ui.scope(|ui| { ui.set_opacity(k); ui.label(rt(text).font(bold(14.0)).color(INK)); });
             });
             if age < 1.3 || icon == Icon::Alarm { ui.ctx().request_repaint(); }
             return;
@@ -788,7 +797,7 @@ impl App {
             ui.horizontal_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 4.0, color);
-                ui.label(RichText::new(text).font(reg(13.5)).color(INK));
+                ui.label(rt(text).font(reg(13.5)).color(INK));
             });
             return;
         }
@@ -810,8 +819,8 @@ impl App {
                 let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
                 let pulse = 0.55 + 0.45 * (ui.input(|i| i.time) as f32 * 2.0).sin().abs();
                 ui.painter().circle_filled(d.center(), 4.5, pal().accent.gamma_multiply(pulse));
-                ui.label(RichText::new("À noter").font(reg(13.0)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new(format!("{mins} min")).font(bold(13.0)).color(pal().accent)); });
+                ui.label(rt("À noter").font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(rt(format!("{mins} min")).font(bold(13.0)).color(pal().accent)); });
             });
             ui.ctx().request_repaint_after(Duration::from_millis(80));
             return;
@@ -820,8 +829,8 @@ impl App {
             ui.horizontal_centered(|ui| {
                 let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
                 ui.painter().circle_filled(d.center(), 4.0, pal().accent.gamma_multiply(0.8));
-                ui.label(RichText::new(short(&task, 24)).font(reg(13.0)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new("Commencer ?").font(bold(12.5)).color(pal().accent)); });
+                ui.label(rt(short(&task, 24)).font(reg(13.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(rt("Commencer ?").font(bold(12.5)).color(pal().accent)); });
             });
             return;
         }
@@ -832,9 +841,9 @@ impl App {
                 let paused = self.focus.is_paused();
                 let pulse = if paused { 0.5 } else { 0.6 + 0.4 * (ui.input(|i| i.time) as f32 * 3.0).sin().abs() };
                 ui.painter().circle_filled(d.center(), 4.5, if paused { SUB } else { pal().pink.gamma_multiply(pulse) });
-                ui.label(RichText::new(short(&r.text, 26)).font(reg(13.0)));
+                ui.label(rt(short(&r.text, 26)).font(reg(13.0)));
                 let left = if paused { Some("en pause".to_string()) } else { self.pomo_left() };
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new(left.unwrap_or_else(|| mmss(el))).font(bold(13.0)).color(if paused { SUB } else { pal().pink })); });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(rt(left.unwrap_or_else(|| mmss(el))).font(bold(13.0)).color(if paused { SUB } else { pal().pink })); });
             });
             return;
         }
@@ -846,9 +855,9 @@ impl App {
                 // pendant la réunion, un anneau se remplit au fil du temps
                 if m.start <= n { design::meeting_ring(ui.painter(), r.center(), 6.5, (n - m.start) as f32 / (m.end - m.start).max(1) as f32); }
                 else { icons::paint(ui.painter(), r, Icon::Calendar, pal().accent); }
-                ui.label(RichText::new(short(&m.title, 24)).font(reg(13.0)));
+                ui.label(rt(short(&m.title, 24)).font(reg(13.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(if until > 0 { format!("dans {until} min") } else { format!("reste {} min", (m.end - n) / 60_000 + 1) }).font(bold(12.5)).color(pal().accent));
+                    ui.label(rt(if until > 0 { format!("dans {until} min") } else { format!("reste {} min", (m.end - n) / 60_000 + 1) }).font(bold(12.5)).color(pal().accent));
                 });
             });
             return;
@@ -871,9 +880,9 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match &media {
                     Some(m) => bars(ui, m.playing, 14.0, mc),
-                    None => { ui.label(RichText::new(if !self.working { "Commencer".to_string() } else if paused { "pause".to_string() } else { format!("{mins} min") }).font(reg(12.5)).color(SUB)); }
+                    None => { ui.label(rt(if !self.working { "Commencer".to_string() } else if paused { "pause".to_string() } else { format!("{mins} min") }).font(reg(12.5)).color(SUB)); }
                 }
-                if let Some(b) = self.battery.filter(|b| !b.charging && b.percent <= 20) { ui.label(RichText::new(format!("{} %", b.percent)).font(bold(12.5)).color(pal().warn)); }
+                if let Some(b) = self.battery.filter(|b| !b.charging && b.percent <= 20) { ui.label(rt(format!("{} %", b.percent)).font(bold(12.5)).color(pal().warn)); }
                 self.privacy_dots(ui);
             });
         });
@@ -889,10 +898,10 @@ impl App {
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new("Pas en train de travailler").font(bold(big)));
+                    ui.label(rt("Pas en train de travailler").font(bold(big)));
                     match &hint {
-                        Some((place, task)) => { ui.label(RichText::new(format!("{place} · {}", short(task, 34))).font(reg(12.5)).color(SUB)); }
-                        None => { ui.label(RichText::new("Aucune question tant que tu n'as pas commencé").font(reg(12.5)).color(SUB)); }
+                        Some((place, task)) => { ui.label(rt(format!("{place} · {}", short(task, 34))).font(reg(12.5)).color(SUB)); }
+                        None => { ui.label(rt("Aucune question tant que tu n'as pas commencé").font(reg(12.5)).color(SUB)); }
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -901,10 +910,10 @@ impl App {
                         // ce qu'on code : un clic suffit ; « … » pour une autre tâche
                         Some((_, task)) => {
                             let k = task.split_whitespace().next().filter(|k| perch::worklog::plan::is_key(k)).unwrap_or_else(|| task.split(" · ").next().unwrap_or(task));
-                            if pill(ui, &format!("▶  Commencer sur {}", short(k, 18)), true, true).on_hover_text(format!("Tâche : {task} ; {tip}")).clicked() { self.start_on_code(); }
+                            if pill(ui, &format!("▶  Commencer sur {}", short(k, 18)), true, true).hover_tr(format!("Tâche : {task} ; {tip}")).clicked() { self.start_on_code(); }
                             if icons::button(ui, Icon::Edit, 15.0, "Une autre tâche…").clicked() { self.ask_task(more::After::Work); }
                         }
-                        None => if pill(ui, "▶  Commencer", true, true).on_hover_text(format!("Choisis ta tâche ; {tip}")).clicked() { self.ask_task(more::After::Work); },
+                        None => if pill(ui, "▶  Commencer", true, true).hover_tr(format!("Choisis ta tâche ; {tip}")).clicked() { self.ask_task(more::After::Work); },
                     }
                 });
             });
@@ -919,8 +928,8 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 // la tâche en cours est le titre ; un clic pour en changer
                 let task = self.focus.current.clone();
-                let l = ui.add(egui::Label::new(RichText::new(short(task.as_deref().unwrap_or("Choisir une tâche…"), 34)).font(bold(big))
-                    .color(if task.is_some() { INK } else { pal().accent })).sense(egui::Sense::click())).on_hover_text("Changer de tâche");
+                let l = ui.add(egui::Label::new(rt(short(task.as_deref().unwrap_or("Choisir une tâche…"), 34)).font(bold(big))
+                    .color(if task.is_some() { INK } else { pal().accent })).sense(egui::Sense::click())).hover_tr("Changer de tâche");
                 if l.clicked() { self.ask_task(more::After::Nothing); }
                 let mut sub = if self.focus.run.is_some() { "Question suspendue pendant le minuteur".to_string() }
                     else if paused { format!("En pause jusqu'à {}", hm(self.sched.paused_until)) } else { format!("Depuis {} · question à {}", hm(self.sched.since), hm(self.next_at())) };
@@ -928,14 +937,14 @@ impl App {
                 if !compact && n > 0 { sub += &format!(" · {n} tâche{} prévue{}", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }); }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(RichText::new(sub).font(reg(12.5)).color(SUB));
-                    if let Some((t, over)) = left { ui.label(RichText::new(format!(" · {t}")).font(reg(12.5)).color(if over { pal().warn } else { SUB })); }
+                    ui.label(rt(sub).font(reg(12.5)).color(SUB));
+                    if let Some((t, over)) = left { ui.label(rt(format!(" · {t}")).font(reg(12.5)).color(if over { pal().warn } else { SUB })); }
                 });
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let s = if compact { 15.0 } else { 18.0 };
-                if pill(ui, "■  Arrêter", false, true).on_hover_text("Fin du travail : plus de question (on te demande la dernière période)").clicked() { self.set_working(false); }
+                if pill(ui, "■  Arrêter", false, true).hover_tr("Fin du travail : plus de question (on te demande la dernière période)").clicked() { self.set_working(false); }
                 if paused {
                     if icons::button(ui, Icon::Play, s, "Reprendre").clicked() {
                         self.sched.paused_until = 0; self.sched.since = now_ms();
@@ -954,8 +963,8 @@ impl App {
             let w = ui.available_width();
             progress(ui, self.frac(), if paused { FAINT } else { pal().accent }, w);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(hm(self.sched.since)).font(reg(11.5)).color(FAINT));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new(hm(self.next_at())).font(reg(11.5)).color(FAINT)); });
+                ui.label(rt(hm(self.sched.since)).font(reg(11.5)).color(FAINT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(rt(hm(self.next_at())).font(reg(11.5)).color(FAINT)); });
             });
         }
     }
@@ -969,12 +978,12 @@ impl App {
             icons::paint(ui.painter(), r, Icon::Target, if running.is_some() { pal().pink } else { SUB });
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(if running.is_some() { "Minuteur" } else { "Tâche en cours" }).font(reg(11.5)).color(SUB));
+                ui.label(rt(if running.is_some() { "Minuteur" } else { "Tâche en cours" }).font(reg(11.5)).color(SUB));
                 match running.as_ref().map(|r| r.text.clone()).or_else(|| self.focus.current.clone()) {
-                    Some(t) => { ui.label(RichText::new(short(&t, 36)).font(bold(15.0))); }
+                    Some(t) => { ui.label(rt(short(&t, 36)).font(bold(15.0))); }
                     None => {
                         // pas de tâche : un clic ouvre « Sur quoi vas-tu travailler ? » tout de suite
-                        let l = ui.add(egui::Label::new(RichText::new("Choisir une tâche…").font(reg(14.0)).color(pal().accent)).sense(egui::Sense::click()));
+                        let l = ui.add(egui::Label::new(rt("Choisir une tâche…").font(reg(14.0)).color(pal().accent)).sense(egui::Sense::click()));
                         if l.clicked() { self.ask_task(more::After::Nothing); }
                     }
                 }
@@ -983,11 +992,11 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if running.is_some() {
                     if icons::button(ui, Icon::Stop, 18.0, "Arrêter et enregistrer").clicked() { self.stop_run(); }
-                    ui.label(RichText::new(mmss(self.focus.elapsed_ms(now_ms()) as f64 / 1000.0)).font(bold(20.0)).color(pal().pink));
+                    ui.label(rt(mmss(self.focus.elapsed_ms(now_ms()) as f64 / 1000.0)).font(bold(20.0)).color(pal().pink));
                 } else {
                     if icons::button(ui, Icon::Play, 18.0, "Démarrer le minuteur").clicked() { self.start_run(None); }
                     for g in [50u32, 25] {
-                        if ui.add(egui::Button::new(RichText::new(format!("{g}")).font(reg(12.5))).fill(FIELD).corner_radius(12)).on_hover_text(format!("Session de {g} min")).clicked() { self.start_run(Some(g)); }
+                        if ui.add(egui::Button::new(rt(format!("{g}")).font(reg(12.5))).fill(FIELD).corner_radius(12)).hover_tr(format!("Session de {g} min")).clicked() { self.start_run(Some(g)); }
                     }
                 }
             });
@@ -1009,8 +1018,8 @@ impl App {
     fn header(&mut self, ui: &mut egui::Ui, title: &str, sub: &str) {
         ui.horizontal(|ui| {
             if icons::button(ui, Icon::Back, 14.0, "Retour").clicked() { self.view = View::Peek; }
-            ui.label(RichText::new(title).font(bold(17.0)));
-            ui.label(RichText::new(sub).font(reg(12.5)).color(SUB));
+            ui.label(rt(title).font(bold(17.0)));
+            ui.label(rt(sub).font(reg(12.5)).color(SUB));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icons::button(ui, Icon::Close, 13.0, "Fermer (Échap)").clicked() { self.view = View::Collapsed; }
             });
@@ -1021,7 +1030,7 @@ impl App {
     fn notes_view(&mut self, ui: &mut egui::Ui) {
         self.header(ui, "Notes", "gardées sur ce PC");
         ui.add_space(4.0);
-        let r = ui.add(egui::TextEdit::singleline(&mut self.note_text).hint_text(RichText::new("Une idée, un truc à ne pas oublier… (Entrée)").color(FAINT))
+        let r = ui.add(egui::TextEdit::singleline(&mut self.note_text).hint_text(rt("Une idée, un truc à ne pas oublier… (Entrée)").color(FAINT))
             .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
         if self.want_focus { r.request_focus(); self.want_focus = false; ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus); }
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.note_text.trim().is_empty() {
@@ -1031,14 +1040,14 @@ impl App {
         }
         ui.add_space(4.0);
         let list = self.notes.list();
-        if list.is_empty() { ui.label(RichText::new("Aucune note. Tape et Entrée : elle reste ici jusqu'à ce que tu la coches.").font(reg(13.0)).color(FAINT)); }
+        if list.is_empty() { ui.label(rt("Aucune note. Tape et Entrée : elle reste ici jusqu'à ce que tu la coches.").font(reg(13.0)).color(FAINT)); }
         for n in list.into_iter().take(5) {
             ui.horizontal(|ui| {
                 if icons::button(ui, Icon::Circle, 14.0, "Fait : retirer la note").clicked() { let _ = self.notes.remove(n.id); }
-                ui.label(RichText::new(short(&n.text, 52)).font(reg(14.0))).on_hover_text(&n.text);
+                ui.label(rt(short(&n.text, 52)).font(reg(14.0))).hover_tr(&n.text);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if icons::button(ui, Icon::Clip, 13.0, "Copier").clicked() && self.clips.copy(Paste::Text(n.text.clone()), false) { self.toast("Note copiée", pal().ok, 1.5); }
-                    ui.label(RichText::new(hm(n.at)).font(reg(11.5)).color(FAINT));
+                    ui.label(rt(hm(n.at)).font(reg(11.5)).color(FAINT));
                 });
             });
         }
@@ -1062,26 +1071,26 @@ impl App {
         let paste = self.clips.has_target();
         self.header(ui, "Presse-papiers", if paste { "Entrée colle dans ta fenêtre" } else { "clic = copier · Ctrl+Alt+V partout" });
         if !self.cfg.clipboard {
-            ui.label(RichText::new("Désactivé dans config.json (clipboard: false).").font(reg(13.0)).color(FAINT));
+            ui.label(rt("Désactivé dans config.json (clipboard: false).").font(reg(13.0)).color(FAINT));
             return;
         }
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.clip_q).hint_text(RichText::new("Rechercher…").color(FAINT))
+            let r = ui.add(egui::TextEdit::singleline(&mut self.clip_q).hint_text(rt("Rechercher…").color(FAINT))
                 .font(reg(14.0)).desired_width(220.0).margin(vec2(10.0, 6.0)));
             if self.want_focus { r.request_focus(); self.want_focus = false; }
             if r.changed() { self.clip_sel = 0; }
             ui.add_space(4.0);
             for (f, label) in [(ClipFilter::All, "Tout"), (ClipFilter::Text, "Texte"), (ClipFilter::Images, "Images"), (ClipFilter::Pinned, "Épinglés")] {
                 let on = self.clip_filter == f;
-                let b = egui::Button::new(RichText::new(label).font(reg(12.5)).color(if on { Color32::BLACK } else { SUB })).fill(if on { INK } else { FIELD }).corner_radius(13);
+                let b = egui::Button::new(rt(label).font(reg(12.5)).color(if on { Color32::BLACK } else { SUB })).fill(if on { INK } else { FIELD }).corner_radius(13);
                 if ui.add(b).clicked() { self.clip_filter = f; self.clip_sel = 0; }
             }
         });
         ui.add_space(4.0);
         let list = self.clips.store.lock().unwrap().view(&self.clip_q, self.clip_filter);
         if list.is_empty() {
-            ui.label(RichText::new(if self.clip_q.is_empty() { "Rien encore : copie un texte ou fais une capture (Win+Maj+S), il apparaîtra ici." } else { "Aucun résultat." }).font(reg(13.0)).color(FAINT));
+            ui.label(rt(if self.clip_q.is_empty() { "Rien encore : copie un texte ou fais une capture (Win+Maj+S), il apparaîtra ici." } else { "Aucun résultat." }).font(reg(13.0)).color(FAINT));
             return;
         }
         let n = list.len();
@@ -1103,19 +1112,19 @@ impl App {
                         ClipData::Image { w, h, .. } => {
                             match thumb {
                                 Some(t) => { ui.add(egui::Image::new(&t).max_size(vec2(110.0, 60.0)).corner_radius(6)); }
-                                None => { ui.label(RichText::new("🖼").font(reg(20.0))); }
+                                None => { ui.label(rt("🖼").font(reg(20.0))); }
                             }
                             ui.vertical(|ui| {
                                 ui.add_space(10.0);
-                                ui.label(RichText::new("Image").font(bold(14.0)));
-                                ui.label(RichText::new(format!("{w} × {h}")).font(reg(12.0)).color(SUB));
+                                ui.label(rt("Image").font(bold(14.0)));
+                                ui.label(rt(format!("{w} × {h}")).font(reg(12.0)).color(SUB));
                             });
                         }
                         ClipData::Text { text } => {
                             let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
                             let lines = text.lines().count();
-                            ui.label(RichText::new(short(&one, 58)).font(reg(14.0))).on_hover_text(short(text, 600));
-                            if lines > 1 { ui.label(RichText::new(format!("{lines} lignes")).font(reg(11.5)).color(FAINT)); }
+                            ui.label(rt(short(&one, 58)).font(reg(14.0))).hover_tr(short(text, 600));
+                            if lines > 1 { ui.label(rt(format!("{lines} lignes")).font(reg(11.5)).color(FAINT)); }
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1123,8 +1132,8 @@ impl App {
                         if icons::button(ui, Icon::Close, 10.0, "Retirer").clicked() { del = Some(c.id); }
                         let pin_tip = if c.pinned { "Désépingler" } else { "Épingler (gardé, jamais effacé)" };
                         if icons::button(ui, Icon::Target, 13.0, pin_tip).clicked() { pin = Some((c.id, !c.pinned)); }
-                        if c.pinned { ui.label(RichText::new("épinglé").font(reg(11.5)).color(pal().accent)); }
-                        else { ui.label(RichText::new(ago(now - c.at)).font(reg(11.5)).color(FAINT)); }
+                        if c.pinned { ui.label(rt("épinglé").font(reg(11.5)).color(pal().accent)); }
+                        else { ui.label(rt(ago(now - c.at)).font(reg(11.5)).color(FAINT)); }
                     });
                 }).response;
                 let row = ui.interact(row.rect, ui.scope_id().with(("clip", c.id)), egui::Sense::click());
@@ -1148,7 +1157,7 @@ impl App {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{n} élément{} · ↑↓ puis Entrée", if n > 1 { "s" } else { "" })).font(reg(11.5)).color(FAINT));
+            ui.label(rt(format!("{n} élément{} · ↑↓ puis Entrée", if n > 1 { "s" } else { "" })).font(reg(11.5)).color(FAINT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill(ui, "Tout effacer (sauf épinglés)", false, true).clicked() { self.clips.store.lock().unwrap().clear(); self.thumbs.clear(); }
             });
@@ -1161,7 +1170,7 @@ impl App {
         let left = list.iter().filter(|m| m.end > now).count();
         self.header(ui, "Aujourd'hui", &format!("{left} réunion{} à venir", if left > 1 { "s" } else { "" }));
         ui.add_space(4.0);
-        if list.is_empty() { ui.label(RichText::new("Aucune réunion connue. Le planner les envoie depuis ton agenda Outlook.").font(reg(13.0)).color(FAINT)); }
+        if list.is_empty() { ui.label(rt("Aucune réunion connue. Le planner les envoie depuis ton agenda Outlook.").font(reg(13.0)).color(FAINT)); }
         // aperçu des alertes : réveil (5 min avant) puis carte « C'est l'heure »
         ui.horizontal(|ui| {
             if pill(ui, "Tester le réveil", false, true).clicked() { self.demo_alert(false); }
@@ -1176,8 +1185,8 @@ impl App {
                 let col = if past { FAINT } else if live { pal().pink } else { pal().accent };
                 let (d, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(d.center(), 4.0, col);
-                ui.label(RichText::new(format!("{} – {}", hm(m.start), hm(m.end))).font(reg(13.0)).color(if past { FAINT } else { SUB }));
-                ui.label(RichText::new(short(&m.title, 34)).font(if past { reg(14.0) } else { bold(14.0) }).color(if past { FAINT } else { INK }));
+                ui.label(rt(format!("{} – {}", hm(m.start), hm(m.end))).font(reg(13.0)).color(if past { FAINT } else { SUB }));
+                ui.label(rt(short(&m.title, 34)).font(if past { reg(14.0) } else { bold(14.0) }).color(if past { FAINT } else { INK }));
                 if let (false, Some(url)) = (past, m.join.clone()) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if pill(ui, "Rejoindre", live, true).clicked() { sys::open_url(&url); } });
                 }
@@ -1202,9 +1211,9 @@ impl App {
             ui.vertical(|ui| {
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(RichText::new(short(&m.title, 34)).font(bold(16.0)));
+                ui.label(rt(short(&m.title, 34)).font(bold(16.0)));
                 let sub: Vec<&str> = [m.artist.as_str(), m.app.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
-                ui.label(RichText::new(short(&sub.join(" · "), 44)).font(reg(13.5)).color(SUB));
+                ui.label(rt(short(&sub.join(" · "), 44)).font(reg(13.5)).color(SUB));
             });
             let mc = self.music_color(SUB);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| bars(ui, m.playing, 18.0, mc));
@@ -1213,10 +1222,10 @@ impl App {
         ui.add_space(6.0);
         let pos = m.position(now_ms());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(mmss(pos)).font(reg(11.5)).color(SUB));
+            ui.label(rt(mmss(pos)).font(reg(11.5)).color(SUB));
             let w = ui.available_width() - 44.0;
             progress(ui, if m.dur > 0.0 { (pos / m.dur) as f32 } else { 0.0 }, pal().accent, w.max(40.0));
-            ui.label(RichText::new(if m.dur > 0.0 { format!("-{}", mmss(m.dur - pos)) } else { String::new() }).font(reg(11.5)).color(SUB));
+            ui.label(rt(if m.dur > 0.0 { format!("-{}", mmss(m.dur - pos)) } else { String::new() }).font(reg(11.5)).color(SUB));
         });
         // commandes, centrées
         ui.add_space(2.0);
@@ -1250,8 +1259,8 @@ impl App {
             ui.ctx().request_repaint();
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(format!("C'est l'heure · {} – {}", hm(m.start), hm(m.end))).font(reg(12.5)).color(SUB));
-                ui.label(RichText::new(short(&m.title, 34)).font(bold(17.0)));
+                ui.label(rt(format!("C'est l'heure · {} – {}", hm(m.start), hm(m.end))).font(reg(12.5)).color(SUB));
+                ui.label(rt(short(&m.title, 34)).font(bold(17.0)));
             });
         });
         ui.add_space(8.0);
@@ -1264,9 +1273,9 @@ impl App {
     fn ask(&mut self, ui: &mut egui::Ui) {
         let mins = ((self.ask_end - self.sched.since) / 60_000).max(0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Sur quoi as-tu travaillé ?").font(bold(17.0)));
+            ui.label(rt("Sur quoi as-tu travaillé ?").font(bold(17.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("{} → {} · {mins} min", hm(self.sched.since), hm(self.ask_end))).font(reg(13.0)).color(SUB));
+                ui.label(rt(format!("{} → {} · {mins} min", hm(self.sched.since), hm(self.ask_end))).font(reg(13.0)).color(SUB));
             });
         });
         ui.add_space(6.0);
@@ -1293,7 +1302,7 @@ impl App {
             }
         });
         let hint = if tickets { "Clé ou titre d'un ticket (↓ : tous mes tickets), ou texte libre" } else { "ABC-123 revue de la MR, ou texte libre" };
-        let r = ui.add(egui::TextEdit::singleline(&mut self.text).hint_text(RichText::new(hint).color(FAINT))
+        let r = ui.add(egui::TextEdit::singleline(&mut self.text).hint_text(rt(hint).color(FAINT))
             .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
         if r.changed() { self.sugg_sel = 0; self.list_hidden = false; self.ask_soft = false; }
         // le champ prend le focus une fois ; la fenêtre ne vole pas le clavier : elle le prend quand on survole l'encoche
@@ -1308,10 +1317,10 @@ impl App {
             ui.horizontal(|ui| {
                 let (d, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                 icons::paint(ui.painter(), d.shrink(2.0), Icon::Check, pal().ok);
-                ui.label(RichText::new(&t.key).font(bold(12.5)).color(SUB));
-                ui.label(RichText::new(short(&t.summary, 44)).font(reg(13.0)).color(INK));
+                ui.label(rt(&t.key).font(bold(12.5)).color(SUB));
+                ui.label(rt(short(&t.summary, 44)).font(reg(13.0)).color(INK));
                 if let Some((b, c)) = est_badge(t) {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new(b).font(bold(12.0)).color(c)); });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(rt(b).font(bold(12.0)).color(c)); });
                 }
             });
             self.ask_below = 28.0;
@@ -1331,12 +1340,12 @@ impl App {
                     let badge = est_badge(t);
                     let room = if badge.is_some() { 36 } else { 46 };
                     p.text(pos2(rect.left() + 118.0, y), egui::Align2::LEFT_CENTER, short(&t.summary, room), reg(13.5), INK);
-                    if let Some((b, c)) = badge { p.text(pos2(rect.right() - 10.0, y), egui::Align2::RIGHT_CENTER, b, bold(12.0), c); }
+                    if let Some((b, c)) = badge { p.text(pos2(rect.right() - 10.0, y), egui::Align2::RIGHT_CENTER, tr(b), bold(12.0), c); }
                     if sel && moved { resp.scroll_to_me(None); }
                     if resp.clicked() { accept = Some(i); }
                 }
             });
-            ui.label(RichText::new("↑↓ choisir · Entrée ou clic : prendre ce ticket · Ctrl+Entrée : garder le texte · Échap : fermer").font(reg(11.0)).color(FAINT));
+            ui.label(rt("↑↓ choisir · Entrée ou clic : prendre ce ticket · Ctrl+Entrée : garder le texte · Échap : fermer").font(reg(11.0)).color(FAINT));
             self.ask_below = list.len().min(ROWS) as f32 * ROW_H + 24.0;
         } else {
             let planned: Vec<String> = self.planned().iter().filter(|t| !t.done).map(App::task_label).collect();
@@ -1347,19 +1356,19 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = vec2(10.0, 4.0);
                     if typing && !tickets {
-                        ui.label(RichText::new("Aucun ticket Jira reçu : ouvre le Worklog Planner, synchronise Jira, puis Perch → Tester").font(reg(11.5)).color(FAINT));
+                        ui.label(rt("Aucun ticket Jira reçu : ouvre le Worklog Planner, synchronise Jira, puis Perch → Tester").font(reg(11.5)).color(FAINT));
                         return;
                     }
                     for (k, mins) in self.detected(self.sched.since) {
                         let label = self.key_label(&k);
-                        if ui.add(egui::Button::new(RichText::new(format!("◎ {} · {mins} min", short(&label, 30))).font(bold(12.5)).color(Color32::WHITE)).fill(pal().accent.gamma_multiply(0.55)).corner_radius(14)).clicked() { pick = Some(label); }
+                        if ui.add(egui::Button::new(rt(format!("◎ {} · {mins} min", short(&label, 30))).font(bold(12.5)).color(Color32::WHITE)).fill(pal().accent.gamma_multiply(0.55)).corner_radius(14)).clicked() { pick = Some(label); }
                     }
-                    if tickets && ui.add(egui::Button::new(RichText::new("☰  Mes tickets").font(bold(12.5))).fill(Color32::from_rgb(34, 44, 56)).corner_radius(14)).clicked() { open_list = true; }
+                    if tickets && ui.add(egui::Button::new(rt("☰  Mes tickets").font(bold(12.5))).fill(Color32::from_rgb(34, 44, 56)).corner_radius(14)).clicked() { open_list = true; }
                     for t in &planned {
-                        if ui.add(egui::Button::new(RichText::new(short(t, 34)).font(reg(12.5))).fill(Color32::from_rgb(30, 38, 48)).corner_radius(14)).clicked() { pick = Some(t.clone()); }
+                        if ui.add(egui::Button::new(rt(short(t, 34)).font(reg(12.5))).fill(Color32::from_rgb(30, 38, 48)).corner_radius(14)).clicked() { pick = Some(t.clone()); }
                     }
                     for t in &recent {
-                        if ui.add(egui::Button::new(RichText::new(short(t, 30)).font(reg(12.5)).color(SUB)).fill(FIELD).corner_radius(14)).clicked() { pick = Some(t.clone()); }
+                        if ui.add(egui::Button::new(rt(short(t, 30)).font(reg(12.5)).color(SUB)).fill(FIELD).corner_radius(14)).clicked() { pick = Some(t.clone()); }
                     }
                 });
             });
@@ -1382,8 +1391,8 @@ impl App {
         ui.horizontal(|ui| {
             let save = pill(ui, "Enregistrer", true, !self.text.trim().is_empty()).clicked();
             let same = !self.last_answer.is_empty() && pill(ui, "Même chose", false, true).clicked();
-            let skip = pill(ui, "Ignorer", false, true).on_hover_text("Rien à noter pour cette période").clicked();
-            let off = pill(ui, "Pas du travail", false, true).on_hover_text("Rien à noter, et pas de question pendant 1 h").clicked();
+            let skip = pill(ui, "Ignorer", false, true).hover_tr("Rien à noter pour cette période").clicked();
+            let off = pill(ui, "Pas du travail", false, true).hover_tr("Rien à noter, et pas de question pendant 1 h").clicked();
             if (save || enter) && !self.text.trim().is_empty() { let t = self.text.clone(); self.answer(Some(t)); }
             else if same { let t = self.last_answer.clone(); self.answer(Some(t)); }
             else if off {
@@ -1395,7 +1404,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { 
                 let n = self.plans.ticket_count();
                 let st = if n > 0 { format!("{n} tickets Jira · {}", self.status) } else { self.status.clone() };
-                ui.label(RichText::new(st).font(reg(11.5)).color(FAINT));
+                ui.label(rt(st).font(reg(11.5)).color(FAINT));
             });
         });
     }
@@ -1406,8 +1415,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new("Aujourd'hui").font(bold(17.0)));
-                ui.label(RichText::new(format!("{left} à faire sur {} · clique une tâche pour la mettre en cours", list.len())).font(reg(13.0)).color(SUB));
+                ui.label(rt("Aujourd'hui").font(bold(17.0)));
+                ui.label(rt(format!("{left} à faire sur {} · clique une tâche pour la mettre en cours", list.len())).font(reg(13.0)).color(SUB));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if pill(ui, "OK", true, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) { self.view = View::Collapsed; }
@@ -1419,12 +1428,12 @@ impl App {
             let row = ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
                 icons::paint(ui.painter(), r, if t.done { Icon::Check } else { Icon::Circle }, if t.done { pal().ok } else { SUB });
-                if !t.key.starts_with('@') { ui.label(RichText::new(&t.key).font(bold(13.5)).color(if t.done { FAINT } else { pal().accent })); }
-                let s = RichText::new(short(&t.summary, 44)).font(reg(14.0));
+                if !t.key.starts_with('@') { ui.label(rt(&t.key).font(bold(13.5)).color(if t.done { FAINT } else { pal().accent })); }
+                let s = rt(short(&t.summary, 44)).font(reg(14.0));
                 ui.label(if t.done { s.color(FAINT).strikethrough() } else { s });
                 if let Some(sec) = t.sec {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{}h{:02}", sec / 3600, (sec % 3600) / 60)).font(reg(13.0)).color(SUB));
+                        ui.label(rt(format!("{}h{:02}", sec / 3600, (sec % 3600) / 60)).font(reg(13.0)).color(SUB));
                     });
                 }
             }).response;
@@ -1445,6 +1454,7 @@ fn main() -> eframe::Result {
     let _ = std::fs::create_dir_all(&dir);
     let cfg = Config::load_or_create(&dir.join("config.json"));
     set_theme(&cfg.theme);
+    ui::lang::set_lang(if cfg.english { "en" } else { "fr" });
     let queue = Queue::open(dir.join("queue.jsonl"));
     let plans = Plans::open(dir.join("plan.json"));
     let progress = perch::worklog::progress::Progress::default();

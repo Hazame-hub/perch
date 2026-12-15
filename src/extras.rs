@@ -264,7 +264,7 @@ impl App {
             let shown = ui.ctx().animate_value_with_time(ui.scope_id().with("hud"), v, 0.12);
             ui.painter().rect_filled(bar, 3.0, FIELD);
             ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * shown.clamp(0.0, 1.0), bar.height())), 3.0, color);
-            ui.label(RichText::new(format!("{:.0}", v * 100.0)).font(bold(12.5)).color(SUB));
+            ui.label(rt(format!("{:.0}", v * 100.0)).font(bold(12.5)).color(SUB));
         });
         ui.ctx().request_repaint_after(Duration::from_millis(100));
     }
@@ -278,9 +278,9 @@ impl App {
             let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), egui::Sense::hover());
             let pulse = 0.55 + 0.45 * (ui.input(|i| i.time) as f32 * 2.5).sin().abs();
             ui.painter().circle_filled(d.center(), 4.5, pal().ok.gamma_multiply(pulse));
-            ui.label(RichText::new(format!("Appel {}", short(app, 18))).font(reg(13.0)));
+            ui.label(rt(format!("Appel {}", short(app, 18))).font(reg(13.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(mmss(el)).font(bold(13.0)).color(pal().ok));
+                ui.label(rt(mmss(el)).font(bold(13.0)).color(pal().ok));
                 let (m, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                 icons::paint(ui.painter(), m, if muted { Icon::MicOff } else { Icon::Mic }, if muted { pal().over } else { SUB });
             });
@@ -295,10 +295,10 @@ impl App {
         ui.horizontal_centered(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
             icons::paint(ui.painter(), r, Icon::Download, pal().accent);
-            ui.label(RichText::new(short(&d.name, 22)).font(reg(12.5)));
+            ui.label(rt(short(&d.name, 22)).font(reg(12.5)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let f = progress::frac(&d);
-                ui.label(RichText::new(f.map(|f| format!("{:.0} %", f * 100.0)).unwrap_or_else(|| shelf::size(d.received))).font(bold(12.0)).color(pal().accent));
+                ui.label(rt(f.map(|f| format!("{:.0} %", f * 100.0)).unwrap_or_else(|| shelf::size(d.received))).font(bold(12.0)).color(pal().accent));
                 if let Some(f) = f { progress(ui, f, pal().accent, 50.0); }
             });
         });
@@ -336,7 +336,7 @@ impl App {
             if !self.x.usage.mic.is_empty() { who.push(format!("Micro : {}", self.x.usage.mic.join(", "))); }
             if !self.x.usage.cam.is_empty() { who.push(format!("Caméra : {}", self.x.usage.cam.join(", "))); }
             let t = match self.x.calls.current(now_ms()) { Some((s, _)) => format!("Appel en cours · {}", mmss((now_ms() - s) as f64 / 1000.0)), None => who.join(" · ") };
-            ui.label(RichText::new(short(&t, 48)).font(reg(13.0)).color(INK));
+            ui.label(rt(short(&t, 48)).font(reg(13.0)).color(INK));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.x.audio.mic_muted().is_some() && pill(ui, if muted { "Rétablir le micro" } else { "Couper le micro" }, muted, true).clicked() {
                     self.x.audio.toggle_mic();
@@ -362,8 +362,8 @@ impl App {
         if g.0 != lyrics_key(m) || g.1.is_empty() { return; }
         let (cur, next) = web::lyric_at(&g.1, (m.position(now_ms()) * 1000.0) as u32);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new(cur.unwrap_or("♪")).font(bold(14.0)).color(INK));
-            if let Some(n) = next { ui.label(RichText::new(short(n, 60)).font(reg(12.0)).color(FAINT)); }
+            ui.label(rt(cur.unwrap_or("♪")).font(bold(14.0)).color(INK));
+            if let Some(n) = next { ui.label(rt(short(n, 60)).font(reg(12.0)).color(FAINT)); }
         });
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
@@ -402,7 +402,7 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), egui::Sense::hover());
             let col = if hovering { pal().accent } else { FAINT };
             ui.painter().rect_stroke(r, 14.0, Stroke::new(1.5, col), egui::StrokeKind::Inside);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, if hovering { "Lâche pour poser les fichiers ici" } else { "Glisse des fichiers ici" }, reg(14.0), col);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, tr(if hovering { "Lâche pour poser les fichiers ici" } else { "Glisse des fichiers ici" }), reg(14.0), col);
             if list.is_empty() { return; }
             ui.add_space(6.0);
         }
@@ -412,7 +412,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                     icons::paint(ui.painter(), r, Icon::File, SUB);
-                    ui.label(RichText::new(short(&shelf::describe(p), 44)).font(reg(13.5)));
+                    ui.label(rt(short(&shelf::describe(p), 44)).font(reg(13.5)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icons::button(ui, Icon::Close, 11.0, "Retirer").clicked() { remove = Some(p.clone()); }
                         if pill(ui, "Dossier", false, true).clicked() { files::reveal(p); }
@@ -449,7 +449,7 @@ impl App {
     pub(crate) fn launcher_view(&mut self, ui: &mut egui::Ui) {
         self.header(ui, "Lanceur", "scripts et dernières commandes PowerShell");
         ui.add_space(6.0);
-        let r = ui.add(egui::TextEdit::singleline(&mut self.x.launch_q).hint_text(RichText::new("Rechercher…").color(FAINT))
+        let r = ui.add(egui::TextEdit::singleline(&mut self.x.launch_q).hint_text(rt("Rechercher…").color(FAINT))
             .font(reg(14.0)).desired_width(f32::INFINITY).margin(vec2(10.0, 6.0)));
         if self.want_focus { r.request_focus(); self.want_focus = false; }
         let q = perch::worklog::plan::fold(&self.x.launch_q);
@@ -461,18 +461,18 @@ impl App {
         let mut copy: Option<String> = None;
         egui::ScrollArea::vertical().id_salt("lanceur").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
             if scripts.is_empty() && cmds.is_empty() {
-                ui.label(RichText::new(if self.cfg.scripts.is_empty() && self.x.cmds.is_empty() {
+                ui.label(rt(if self.cfg.scripts.is_empty() && self.x.cmds.is_empty() {
                     "Aucun script ni historique. Ajoute des scripts dans config.json (clé « scripts »)."
                 } else { "Rien ne correspond" }).font(reg(12.5)).color(FAINT));
             }
-            if !scripts.is_empty() { ui.label(RichText::new("Scripts").font(bold(12.0)).color(SUB)); }
+            if !scripts.is_empty() { ui.label(rt("Scripts").font(bold(12.0)).color(SUB)); }
             for s in &scripts {
                 let id = format!("script:{}", s.name);
                 if let Some(a) = self.launch_row(ui, &id, &s.name, &s.command) {
                     if a { run = Some((s.command.clone(), s.shell.clone().unwrap_or_default(), s.cwd.clone())); } else { copy = Some(s.command.clone()); }
                 }
             }
-            if !cmds.is_empty() { ui.add_space(4.0); ui.label(RichText::new("Dernières commandes").font(bold(12.0)).color(SUB)); }
+            if !cmds.is_empty() { ui.add_space(4.0); ui.label(rt("Dernières commandes").font(bold(12.0)).color(SUB)); }
             for c in &cmds {
                 let id = format!("cmd:{c}");
                 if let Some(a) = self.launch_row(ui, &id, "", c) { if a { run = Some((c.clone(), String::new(), None)); } else { copy = Some(c.clone()); } }
@@ -495,20 +495,20 @@ impl App {
         let risky = launcher::risky(cmd);
         ui.horizontal(|ui| {
             let one = cmd.lines().next().unwrap_or(cmd);
-            if name.is_empty() { ui.label(RichText::new(short(one, 50)).font(egui::FontId::monospace(12.5)).color(INK)).on_hover_text(cmd); }
+            if name.is_empty() { ui.label(rt(short(one, 50)).font(egui::FontId::monospace(12.5)).color(INK)).hover_tr(cmd); }
             else {
-                ui.label(RichText::new(short(name, 22)).font(bold(13.0)));
-                ui.label(RichText::new(short(one, 30)).font(egui::FontId::monospace(11.5)).color(FAINT));
+                ui.label(rt(short(name, 22)).font(bold(13.0)));
+                ui.label(rt(short(one, 30)).font(egui::FontId::monospace(11.5)).color(FAINT));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = if armed { if risky { "Vraiment lancer ?" } else { "Confirmer" } } else { "Lancer" };
-                let b = ui.add(egui::Button::new(RichText::new(label).font(bold(12.0)).color(if armed && risky { Color32::WHITE } else { INK }))
+                let b = ui.add(egui::Button::new(rt(label).font(bold(12.0)).color(if armed && risky { Color32::WHITE } else { INK }))
                     .fill(if armed { if risky { pal().over.gamma_multiply(0.7) } else { pal().accent.gamma_multiply(0.45) } } else { FIELD }).corner_radius(12));
                 if b.clicked() {
                     if armed { out = Some(true); } else { self.x.armed = Some((id.to_string(), Instant::now())); }
                 }
-                if ui.add(egui::Button::new(RichText::new("Copier").font(reg(12.0)).color(SUB)).fill(FIELD).corner_radius(12)).clicked() { out = Some(false); }
-                if risky { ui.label(RichText::new("⚠").font(bold(12.0)).color(pal().warn)); }
+                if ui.add(egui::Button::new(rt("Copier").font(reg(12.0)).color(SUB)).fill(FIELD).corner_radius(12)).clicked() { out = Some(false); }
+                if risky { ui.label(rt("⚠").font(bold(12.0)).color(pal().warn)); }
             });
         });
         if armed { ui.ctx().request_repaint_after(Duration::from_millis(250)); }
@@ -526,13 +526,13 @@ impl App {
         self.header(ui, "Miroir", "aperçu de la caméra, rien n'est enregistré");
         ui.add_space(6.0);
         match (&self.x.mirror, self.x.camera.as_ref().and_then(|c| c.error())) {
-            (_, Some(e)) => { ui.label(RichText::new(e).font(reg(13.0)).color(pal().warn)); }
+            (_, Some(e)) => { ui.label(rt(e).font(reg(13.0)).color(pal().warn)); }
             (Some(t), _) => {
                 let w = ui.available_width();
                 let s = t.resolution_vec2();
                 ui.add(egui::Image::new(t).fit_to_exact_size(vec2(w, w * s.y / s.x.max(1.0))).corner_radius(14));
             }
-            (None, None) => { ui.label(RichText::new("Ouverture de la caméra…").font(reg(13.0)).color(SUB)); }
+            (None, None) => { ui.label(rt("Ouverture de la caméra…").font(reg(13.0)).color(SUB)); }
         }
     }
 }

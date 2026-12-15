@@ -91,14 +91,14 @@ impl App {
                      self.cfg.hotkey, self.cfg.hotkey_work, self.cfg.hotkey_task, self.cfg.hotkey_pause)),
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} / {N}", step + 1)).font(bold(12.5)).color(pal().accent));
-            ui.label(RichText::new(title).font(bold(17.0)));
+            ui.label(rt(format!("{} / {N}", step + 1)).font(bold(12.5)).color(pal().accent));
+            ui.label(rt(title).font(bold(17.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icons::button(ui, Icon::Close, 13.0, "Passer le guide").clicked() { self.guide_done(); }
             });
         });
         ui.add_space(4.0);
-        ui.add(egui::Label::new(RichText::new(body).font(reg(13.5)).color(SUB)).wrap());
+        ui.add(egui::Label::new(rt(body).font(reg(13.5)).color(SUB)).wrap());
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if step == 1 && pill(ui, "Copier le réglage", false, true).clicked() && self.clips.copy(Paste::Text(VSCODE_TITLE.into()), false) {
@@ -152,14 +152,14 @@ impl App {
         let total: i64 = rows.iter().map(|r| (r.1 - r.0) / 60_000).sum();
         self.header(ui, "Revue de la journée", &format!("{} · modifiable tant que le planner n'a pas relevé", dur(total * 60)));
         ui.add_space(4.0);
-        if rows.is_empty() { ui.label(RichText::new("Rien de saisi aujourd'hui.").font(reg(13.0)).color(FAINT)); }
+        if rows.is_empty() { ui.label(rt("Rien de saisi aujourd'hui.").font(reg(13.0)).color(FAINT)); }
         enum Act { Text(usize, String), Merge(usize), Delete(usize) }
         let mut act = None;
         egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
             for (i, (a, b, text, id)) in rows.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.add_sized([82.0, 22.0], egui::Label::new(RichText::new(format!("{}–{}", hm(*a), hm(*b))).font(reg(12.0)).color(SUB)));
-                    ui.add_sized([50.0, 22.0], egui::Label::new(RichText::new(format!("{} min", (b - a) / 60_000)).font(bold(12.0)).color(SUB)));
+                    ui.add_sized([82.0, 22.0], egui::Label::new(rt(format!("{}–{}", hm(*a), hm(*b))).font(reg(12.0)).color(SUB)));
+                    ui.add_sized([50.0, 22.0], egui::Label::new(rt(format!("{} min", (b - a) / 60_000)).font(bold(12.0)).color(SUB)));
                     if id.is_some() {
                         let buf = self.review_edit.entry((*a, *b)).or_insert_with(|| text.clone());
                         let r = ui.add(egui::TextEdit::singleline(buf).font(reg(13.0)).desired_width(300.0));
@@ -170,8 +170,8 @@ impl App {
                             if next_ok && icons::button(ui, Icon::List, 13.0, "Fusionner avec la suivante (garde ce texte)").clicked() { act = Some(Act::Merge(i)); }
                         });
                     } else {
-                        ui.label(RichText::new(short(text, 44)).font(reg(13.0)));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(RichText::new("relevé").font(reg(11.5)).color(FAINT)).on_hover_text("Déjà dans le planner : à modifier là-bas"); });
+                        ui.label(rt(short(text, 44)).font(reg(13.0)));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(rt("relevé").font(reg(11.5)).color(FAINT)).hover_tr("Déjà dans le planner : à modifier là-bas"); });
                     }
                 });
             }

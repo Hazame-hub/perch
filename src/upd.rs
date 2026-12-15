@@ -102,11 +102,11 @@ impl App {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
                 icons::paint(ui.painter(), r, Icon::Download, pal().accent);
-                ui.label(RichText::new(text).font(reg(13.0)).color(col));
+                ui.label(rt(text).font(reg(13.0)).color(col));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let timer = self.focus.run.is_some() || self.m.pomo.is_some();
                     if let Some(a) = action {
-                        let b = pill(ui, a, true, !timer).on_hover_text(if timer { "Après le minuteur" } else { "Télécharge, vérifie l'empreinte et redémarre Perch" });
+                        let b = pill(ui, a, true, !timer).hover_tr(if timer { "Après le minuteur" } else { "Télécharge, vérifie l'empreinte et redémarre Perch" });
                         if b.clicked() {
                             if let Upd::Available(r) | Upd::Failed(_, r) = st.clone() { self.upd.install(r, ui.ctx()); }
                         }

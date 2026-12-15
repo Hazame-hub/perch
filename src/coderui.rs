@@ -95,10 +95,10 @@ impl App {
         let n = now_ms();
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Coder").font(bold(12.0)).color(SUB));
-                if let Some(e) = &err { ui.label(RichText::new(short(e, 50)).font(reg(11.5)).color(pal().warn)); }
+                ui.label(rt("Coder").font(bold(12.0)).color(SUB));
+                if let Some(e) = &err { ui.label(rt(short(e, 50)).font(reg(11.5)).color(pal().warn)); }
             });
-            if ws.is_empty() && err.is_none() { ui.label(RichText::new("Aucun espace").font(reg(12.5)).color(FAINT)); }
+            if ws.is_empty() && err.is_none() { ui.label(rt("Aucun espace").font(reg(12.5)).color(FAINT)); }
             let mut list = ws.clone();
             list.sort_by_key(|w| !w.running());
             for w in list.iter().take(3) {
@@ -106,16 +106,16 @@ impl App {
                     let col = match w.status.as_str() { "running" => pal().ok, "starting" | "stopping" | "pending" => pal().warn, "failed" => pal().over, _ => FAINT };
                     let (d, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
                     ui.painter().circle_filled(d.center(), 4.0, col);
-                    ui.label(RichText::new(short(&w.name, 22)).font(reg(13.0)));
+                    ui.label(rt(short(&w.name, 22)).font(reg(13.0)));
                     let when = match (w.running(), w.deadline) {
                         (true, Some(t)) => format!("jusqu'à {}", hm(t)),
                         (true, None) => "sans arrêt prévu".into(),
                         _ => status_fr(&w.status).to_string(),
                     };
                     let late = w.running() && w.deadline.is_some_and(|t| t - n < 15 * 60_000);
-                    ui.label(RichText::new(when).font(reg(12.0)).color(if late { pal().warn } else { SUB }));
+                    ui.label(rt(when).font(reg(12.0)).color(if late { pal().warn } else { SUB }));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if w.running() && let Some(to) = w.extend_to(n) && pill(ui, "+1 h", false, true).on_hover_text(format!("Repousser l'arrêt à {}", hm(to))).clicked() {
+                        if w.running() && let Some(to) = w.extend_to(n) && pill(ui, "+1 h", false, true).hover_tr(format!("Repousser l'arrêt à {}", hm(to))).clicked() {
                             let (msg, name) = (self.coder_msg.clone(), w.name.clone());
                             self.coder.extend(w, to, move |r| {
                                 *msg.lock().unwrap() = Some(match r { Ok(()) => (true, format!("Coder · {name} jusqu'à {}", hm(to))), Err(e) => (false, format!("Coder · {e}")) });
@@ -131,11 +131,11 @@ impl App {
     pub(crate) fn coder_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Coder").font(reg(13.0)).color(SUB));
-            ui.add(egui::TextEdit::singleline(&mut self.coder.url_edit).hint_text(RichText::new("https://coder.exemple.com").color(FAINT)).font(reg(13.0)).desired_width(210.0));
+            ui.label(rt("Coder").font(reg(13.0)).color(SUB));
+            ui.add(egui::TextEdit::singleline(&mut self.coder.url_edit).hint_text(rt("https://coder.exemple.com").color(FAINT)).font(reg(13.0)).desired_width(210.0));
             let has = !self.cfg.coder_token.is_empty();
             ui.add(egui::TextEdit::singleline(&mut self.coder.token_edit).password(true)
-                .hint_text(RichText::new(if has { "jeton enregistré (chiffré)" } else { "jeton (coder tokens create)" }).color(FAINT)).font(reg(13.0)).desired_width(170.0));
+                .hint_text(rt(if has { "jeton enregistré (chiffré)" } else { "jeton (coder tokens create)" }).color(FAINT)).font(reg(13.0)).desired_width(170.0));
             if pill(ui, "Enregistrer", false, true).clicked() {
                 let url = self.coder.url_edit.trim().to_string();
                 if !url.is_empty() && !coder::url_ok(&url) { self.toast("Adresse Coder : https:// obligatoire", pal().warn, 3.0); return; }
