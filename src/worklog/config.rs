@@ -17,11 +17,13 @@ pub struct Config {
     pub day_end_h: u32,
     /// Afficher le lecteur de musique (seulement quand quelque chose joue). false = jamais.
     pub music: bool,
+    /// Historique du presse-papiers (textes seulement, en mémoire, jamais écrit sur disque). false = désactivé.
+    pub clipboard: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true }
+        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true }
     }
 }
 

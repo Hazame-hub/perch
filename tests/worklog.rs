@@ -125,3 +125,28 @@ fn config_bornee() {
     let c = Config::load_or_create(&p);
     assert_eq!((c.interval_min, c.port, c.day_start_h, c.day_end_h), (5, 47821, 17, 18));
 }
+
+#[test]
+fn notes_et_presse_papiers() {
+    use perch::worklog::notes::{Clips, Notes, MAX_CLIPS};
+    let d = tmp("notes");
+    let n = Notes::open(d.join("notes.json"));
+    n.add(1, "  appeler le support  ").unwrap();
+    n.add(2, "").unwrap();
+    n.add(3, "relire ABC-123").unwrap();
+    let again = Notes::open(d.join("notes.json"));
+    let l = again.list();
+    assert_eq!(l.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), ["relire ABC-123", "appeler le support"]);
+    again.remove(l[1].id).unwrap();
+    assert_eq!(Notes::open(d.join("notes.json")).list().len(), 1);
+
+    let mut c = Clips::default();
+    assert!(c.push("a\r\n"));
+    assert!(!c.push("a"));
+    assert!(!c.push("   "));
+    assert!(c.push("b"));
+    assert!(c.push("a"));
+    assert_eq!(c.items, ["a", "b"]);
+    for i in 0..20 { c.push(&i.to_string()); }
+    assert_eq!(c.items.len(), MAX_CLIPS);
+}
