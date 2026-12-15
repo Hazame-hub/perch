@@ -154,14 +154,39 @@ mod win {
             let Ok(svc) = connect() else { return };
             let Some(mut last) = read(&svc) else { return }; // pas d'écran intégré : fil terminé
             if let Ok(mut g) = st.lock() { g.0 = Some(last); }
+            // Seuls les changements faits par l'utilisateur montrent la jauge : touches de luminosité ou curseur
+            // (un geste clavier/souris vient d'avoir lieu), ou un saut net et isolé (touches gérées par le firmware).
+            // La luminosité adaptative et celle qui suit le contenu bougent par petites rampes répétées : ignorées.
+            let mut burst: Option<(u8, Instant, u32, bool, bool)> = None; // (départ, début, nb de pas, geste récent, calme avant)
+            let mut quiet_since = Instant::now();
             loop {
-                std::thread::sleep(Duration::from_millis(300));
+                std::thread::sleep(Duration::from_millis(200));
                 let Some(b) = read(&svc) else { continue };
                 if b != last {
+                    let input = crate::ui::sys::idle_ms() < 1500;
+                    let calm = quiet_since.elapsed() >= Duration::from_secs(3);
+                    let e = burst.get_or_insert((last, Instant::now(), 0, input && calm, calm));
+                    e.2 += 1;
                     last = b;
-                    if let Ok(mut g) = st.lock() { *g = (Some(b), Some(Instant::now())); }
+                    if let Ok(mut g) = st.lock() {
+                        g.0 = Some(b);
+                        // geste de l'utilisateur : la jauge suit tout de suite
+                        if e.3 { g.1 = Some(Instant::now()); }
+                    }
                     wake();
+                } else if let Some((from, t0, steps, by_user, calm)) = burst {
+                    // rafale terminée (stable depuis 600 ms) : un seul saut net = touche du clavier
+                    if t0.elapsed() >= Duration::from_millis(600) {
+                        let jump = (b as i32 - from as i32).abs();
+                        if !by_user && calm && steps <= 2 && jump >= 5 && t0.elapsed() < Duration::from_millis(1500) {
+                            if let Ok(mut g) = st.lock() { g.1 = Some(Instant::now()); }
+                            wake();
+                        }
+                        burst = None;
+                        quiet_since = Instant::now();
+                    }
                 }
+                if burst.is_some() { quiet_since = Instant::now(); }
             }
         });
     }
