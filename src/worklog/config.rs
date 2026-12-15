@@ -19,11 +19,73 @@ pub struct Config {
     pub music: bool,
     /// Historique du presse-papiers (textes seulement, en mémoire, jamais écrit sur disque). false = désactivé.
     pub clipboard: bool,
+    /// Raccourci global qui ouvre la question tout de suite (« Ctrl+Alt+Space », « Win+Shift+J »…). Vide = aucun.
+    pub hotkey: String,
+    /// Se cacher (et différer la question) quand une appli est en plein écran ou en présentation.
+    pub hide_fullscreen: bool,
+    /// Appels : voyant micro/caméra, la question attend la fin de l'appel puis propose d'en saisir la durée.
+    pub calls: bool,
+    /// Jauges de volume et de luminosité dans l'encoche.
+    pub hud: bool,
+    /// Gestes sur l'encoche : molette = volume, glisser = morceau suivant/précédent, appui long = répondre.
+    pub gestures: bool,
+    /// Recopier les notifications Windows (Teams, Outlook…) dans l'encoche. Windows demande l'accès une fois.
+    pub notifications: bool,
+    /// Pastille à la connexion d'un appareil Bluetooth, avec sa batterie.
+    pub bluetooth: bool,
+    /// Processeur et mémoire dans le survol.
+    pub stats: bool,
+    /// Écran de l'encoche : "primary" (défaut), "mouse" (suit la souris) ou "1", "2"… (numéro d'écran).
+    pub screen: String,
+    /// Couleurs de l'égaliseur prises dans la pochette.
+    pub album_colors: bool,
+    /// Météo (open-meteo.com) : envoie ces coordonnées à ce service. null = désactivée.
+    pub weather: Option<Place>,
+    /// Paroles synchronisées (lrclib.net) : envoie l'artiste et le titre écoutés à ce service. Désactivé par défaut.
+    pub lyrics: bool,
+    /// Scripts du lanceur.
+    pub scripts: Vec<super::launcher::Script>,
+    /// Montrer les dernières commandes PowerShell dans le lanceur.
+    pub shell_history: bool,
+    /// Palette : "vif" (couleurs système iOS, défaut), "neon" ou "doux" (l'ancienne). Réglable dans l'encoche.
+    pub theme: String,
+    /// Petit carillon avec le réveil (réunions, rappels, Pomodoro).
+    pub alarm_sound: bool,
+    /// Mettre la musique en pause pendant un appel, la reprendre après.
+    pub pause_music_in_calls: bool,
+    /// Proposer le ticket Jira vu dans le titre de la fenêtre active (Jira, branche Git dans l'éditeur…).
+    pub detect_ticket: bool,
+    /// Pendant un minuteur : les notifications Windows recopiées attendent la fin (résumé à l'arrêt).
+    pub focus_quiet: bool,
+    /// Captures d'écran (Win+Maj+S, Impr. écran) posées aussi sur l'étagère de fichiers.
+    pub screenshots_to_shelf: bool,
+    /// Bilan du jour proposé à l'heure de fin (`day_end_h`), et objectif quotidien en minutes.
+    pub day_summary: bool,
+    pub day_goal_min: u32,
+    /// Pomodoro : travail, pause courte, pause longue (minutes) et une pause longue tous les N cycles.
+    pub pomodoro_min: u32,
+    pub break_min: u32,
+    pub long_break_min: u32,
+    pub long_break_every: u32,
+    /// VPN : voyant d'après les cartes réseau ; et, si renseigné, un serveur à tester (« hôte:port », ex. un serveur SSH).
+    pub vpn: bool,
+    pub vpn_check: String,
+    /// Animation de charge quand on branche le portable.
+    pub charge_animation: bool,
 }
+
+/// Lieu de la météo : `{"name": "Paris", "lat": 48.857, "lon": 2.352}`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Place { pub name: String, pub lat: f64, pub lon: f64 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true }
+        Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(),
+               hide_fullscreen: true, calls: true, hud: true, gestures: true, notifications: true, bluetooth: true, stats: true,
+               screen: "primary".into(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
+               theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,
+               day_summary: true, day_goal_min: 450, pomodoro_min: 25, break_min: 5, long_break_min: 15, long_break_every: 4, vpn: true, vpn_check: String::new(),
+               charge_animation: true }
     }
 }
 
@@ -58,4 +120,24 @@ pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("LOCALAPPDATA") { return PathBuf::from(d).join("Perch"); }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     home.join(".local/share/perch")
+}
+
+/// « Ctrl+Alt+Space » → (modificateurs RegisterHotKey, code de touche virtuelle Windows). None = illisible ou vide.
+/// Modificateurs : Ctrl, Alt, Shift, Win (au moins un). Touches : Space, A–Z, 0–9, F1–F24.
+pub fn parse_hotkey(spec: &str) -> Option<(u32, u32)> {
+    let (mut mods, mut vk) = (0u32, None);
+    for part in spec.split('+').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => mods |= 0x2,
+            "alt" => mods |= 0x1,
+            "shift" | "maj" => mods |= 0x4,
+            "win" | "windows" | "super" => mods |= 0x8,
+            "space" | "espace" => vk = Some(0x20),
+            k if k.len() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) => vk = Some(k.to_ascii_uppercase().as_bytes()[0] as u32),
+            k if k.starts_with('f') && k[1..].parse::<u32>().is_ok_and(|n| (1..=24).contains(&n)) => vk = Some(0x6F + k[1..].parse::<u32>().unwrap()),
+            _ => return None,
+        }
+    }
+    if mods == 0 { return None; }
+    vk.map(|v| (mods, v))
 }

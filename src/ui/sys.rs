@@ -393,3 +393,38 @@ fn clip_write_image(img: &image::RgbaImage) -> bool {
 fn clip_write_text(_: &str) -> bool { false }
 #[cfg(not(windows))]
 fn clip_write_image(_: &image::RgbaImage) -> bool { false }
+
+/// Raccourci clavier global (RegisterHotKey, dans un fil qui a sa propre file de messages).
+pub struct Hotkey { pub fired: Arc<std::sync::atomic::AtomicBool>, pub error: Arc<Mutex<Option<String>>> }
+
+impl Hotkey {
+    pub fn start(spec: &str, wake: impl Fn() + Send + 'static) -> Hotkey {
+        let h = Hotkey { fired: Default::default(), error: Default::default() };
+        if spec.trim().is_empty() { return h; }
+        let Some((mods, vk)) = perch::worklog::config::parse_hotkey(spec) else {
+            *h.error.lock().unwrap() = Some(format!("Raccourci « {spec} » illisible (ex. Ctrl+Alt+Space)"));
+            return h;
+        };
+        #[cfg(windows)]
+        {
+            let (fired, error, spec) = (h.fired.clone(), h.error.clone(), spec.to_string());
+            let _ = std::thread::Builder::new().name("perch-hotkey".into()).spawn(move || unsafe {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT};
+                use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+                if RegisterHotKey(None, 1, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).is_err() {
+                    *error.lock().unwrap() = Some(format!("Raccourci {spec} déjà pris par une autre appli"));
+                    wake();
+                    return;
+                }
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    if msg.message == WM_HOTKEY { fired.store(true, std::sync::atomic::Ordering::SeqCst); wake(); }
+                }
+            });
+        }
+        #[cfg(not(windows))]
+        { let _ = (mods, vk, wake); }
+        h
+    }
+    pub fn take(&self) -> bool { self.fired.swap(false, std::sync::atomic::Ordering::SeqCst) }
+}
