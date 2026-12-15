@@ -42,11 +42,75 @@ Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'exte
 3. Pour qu'il démarre avec Windows : `Win + R` → `shell:startup` → colle un raccourci vers `perch.exe`.
 4. Dans le Worklog Planner : bouton **○ Notch** → *Activer* → *Tester*.
 
+## Nouveautés v0.7 (finitions)
+
+- **Plus de « réponds d'abord à une question »** : Pomodoro, minuteur ou « Choisir une tâche… » sans tâche ouvrent tout de
+  suite **Sur quoi vas-tu travailler ?** (ticket vu dans la fenêtre, tâches prévues, tickets Jira, ou texte libre) ; Entrée
+  choisit, et le Pomodoro ou le minuteur démarre aussitôt.
+- **Pomodoro dans le survol** : anneau qui se vide, n° du cycle, **pause / reprise** (la pause n'est pas saisie), **+5 min**.
+- **Messages dans la vue ouverte** : une confirmation ou une erreur s'affiche en bas de l'encoche ouverte, sans attendre
+  qu'elle se replie.
+- **File d'alertes** : réunion, rappel, notification… passent l'une après l'autre au lieu de s'écraser.
+- **Rappels en carte** : le réveil sonne, avec **Fait**, **+10 min**, **+1 h**.
+- Boutons du survol qui s'enfoncent légèrement au clic.
+
+## Nouveautés v0.6
+
+- **Réglages dans l'encoche** (⚙ dans le survol) : palette **Vif** (couleurs iOS, défaut), **Néon** ou **Doux**, et les options
+  ci-dessous en cases à cocher ; enregistré tout de suite dans `config.json`.
+- **Ticket détecté** : la clé Jira vue dans le titre de la fenêtre active (onglet Jira, branche Git dans l'éditeur) est
+  proposée en premier dans la question (« ◎ APP-12 · 12 min »).
+- **Bilan du jour** : temps saisi par ticket et objectif (`day_goal_min`, 7 h 30 par défaut), proposé à l'heure de fin ; bouton
+  « Copier le bilan ».
+- **VPN** : « VPN connecté » / « Pas de VPN » dans le survol, pastille quand il se connecte ou se coupe ; et, si tu renseignes
+  un **serveur à tester** (ex. `serveur.entreprise.org:22`), Perch dit s'il est joignable.
+- **Appels** : la musique se met en pause pendant un appel et repart après.
+- **Concentration** : pendant un minuteur, les notifications recopiées attendent (résumé à l'arrêt) ; bouton vers le
+  « Ne pas déranger » de Windows.
+- **Pomodoro** : 25/5 (ou 50/10), pause longue tous les 4 cycles, temps restant dans l'encoche, réveil à chaque fin.
+- **Rappels** : « 16h appeler Paul », « dans 10 min thé », « demain 9h30 revue » → le réveil sonne à l'heure.
+- **Captures d'écran** (Win+Maj+S, Impr. écran) posées automatiquement sur l'étagère de fichiers.
+- **Carillon** doux avec le réveil ; **animation de charge** quand tu branches le portable.
+- Liaison planner : un simple point (gris = jamais vu, vert = relié, orange = pas vu depuis 3 min).
+
+## Autour de l'encoche (v0.5)
+
+- **Réunions** : 5 min puis 1 min avant, un **réveil qui sonne** (il se balance, l'encoche sursaute à chaque salve) ;
+  à l'heure, une **page de calendrier** qui se tourne, avec un contour qui pulse et **Rejoindre** si le lien est connu.
+  Aperçu : boutons « Tester » dans la vue Agenda.
+- **Appels** : quand une appli utilise le micro plus d'une minute (Teams, Zoom, Meet…), l'encoche montre l'appel et sa durée,
+  la question attend, et l'inactivité ne coupe pas la période. À la fin, Perch propose de saisir l'appel (titre de la
+  réunion de l'agenda s'il y en a une). Voyants **micro** (orange) et **caméra** (vert) à droite de l'encoche ; dans le
+  survol, **Couper le micro** (pour toutes les applis).
+- **Plein écran** : vidéo, diaporama ou jeu en plein écran → l'encoche se cache et la question attend.
+- **Jauges** volume et luminosité (portables) dans l'encoche quand elles changent. **Gestes** : molette = volume,
+  glisser à gauche/droite = morceau suivant/précédent, clic molette = couper le son, appui long = répondre.
+- **Fichiers** : glisse des fichiers sur l'encoche pour les garder sous la main ; **Copier** les met dans le
+  presse-papiers comme l'explorateur (Ctrl+V dans un mail, Teams, un dossier), **Ouvrir**, **Dossier**.
+- **Lanceur** : tes scripts (`scripts` dans la config) et tes dernières commandes PowerShell, avec recherche ; **Lancer**
+  ouvre un terminal (Windows Terminal s'il est là). Il faut **deux clics** pour lancer, et la confirmation est en rouge pour
+  une commande qui supprime, force ou arrête quelque chose.
+- **Miroir** : aperçu de la webcam avant une visio (rien n'est enregistré, la caméra s'éteint en quittant la vue).
+- **Notifications Windows** (Teams, Outlook…) recopiées dans l'encoche, si Windows l'autorise (voir plus bas).
+- **Bluetooth** : pastille à la connexion d'un casque, avec sa batterie quand Windows la connaît.
+- **Téléchargements Chrome** : nom et avancement dans l'encoche (option dans le Worklog Planner, Perch → téléchargements).
+- **Musique** : l'égaliseur prend la couleur de la pochette ; **paroles synchronisées** en option.
+- **Météo** (en option), **processeur et mémoire** dans le survol. **Plusieurs écrans** : choisis celui de l'encoche.
+
 ## Utiliser
 
 - **Répondre** : tape une clé Jira et un mot (`ABC-42 export CSV`), ou du texte libre (`Réunion d'équipe`), puis Entrée.
   - une clé Jira va sur ce ticket ;
   - un texte libre va dans un bac « à classer » de l'extension ; une fois classé, la même réponse ira directement au bon ticket.
+- **Choisir un ticket** : tape la clé ou des mots du titre (`reu equ`, dans n'importe quel ordre, accents ignorés) et la liste
+  de tes tickets Jira se filtre sous le champ ; champ vide, **↓** ou **☰ Mes tickets** montre toute la liste (ceux où tu as
+  saisi du temps ces 30 derniers jours, puis ceux qui te sont assignés et pas terminés). **↑/↓** pour choisir, **Entrée**,
+  **Tab** ou clic pour prendre le ticket, puis ajoute un commentaire si tu veux et **Entrée** pour enregistrer.
+  **Ctrl+Entrée** enregistre le texte tel quel, **Échap** ferme la liste. À droite de chaque ticket : le reste à faire Jira,
+  en orange à zéro, et le dépassement en rouge. La liste vient du Worklog Planner : Perch ne contacte pas Jira.
+- **Raccourci global** `Ctrl+Alt+Espace` (réglable, clé `hotkey`) : ouvre la question tout de suite, où que tu sois.
+- **Confirmations animées** dans l'encoche : réponse enregistrée (puis « dans le planner » dès qu'il l'a reçue), minuteur,
+  pause et reprise, réunion qui approche.
 - **Même chose** reprend la réponse précédente ; **Ignorer** (Échap) ne saisit rien pour la période.
 - **⏸** met en pause une heure, **✎** répond tout de suite, **☰** montre les tâches prévues du jour.
 - Absent plus de 15 min (pas de clavier ni de souris) : la période s'arrête à ton dernier geste.
@@ -62,6 +126,17 @@ Le matin, Perch rappelle aussi les tâches prévues pour la journée dans l'exte
 | `extension_id` | `""` | id de l'extension (chrome://extensions) ; vide = toute extension Chrome/Edge |
 | `idle_reset_min` | 15 | inactivité qui clôt la période |
 | `day_start_h` / `day_end_h` | 7 / 20 | plage horaire des questions |
+| `hotkey` | `"Ctrl+Alt+Space"` | raccourci global de la question (Ctrl, Alt, Shift, Win + Space, A–Z, 0–9, F1–F24) ; `""` = aucun |
+| `hide_fullscreen` | `true` | se cacher en plein écran / présentation |
+| `calls` | `true` | appels, voyants micro et caméra |
+| `hud` / `gestures` | `true` / `true` | jauges volume-luminosité / gestes sur l'encoche |
+| `notifications` / `bluetooth` / `stats` | `true` | notifications Windows / Bluetooth / processeur et mémoire |
+| `screen` | `"primary"` | écran de l'encoche : `"primary"`, `"mouse"` (suit la souris) ou `"1"`, `"2"`… |
+| `album_colors` | `true` | couleur de l'égaliseur prise dans la pochette |
+| `scripts` | `[]` | lanceur : `[{"name":"Déployer","command":"./deploy.ps1","cwd":"C:\\app","shell":"powershell"}]` |
+| `shell_history` | `true` | montrer les dernières commandes PowerShell dans le lanceur |
+| `weather` | `null` | météo : `{"name":"Paris","lat":48.857,"lon":2.352}` — **envoie ces coordonnées à open-meteo.com** |
+| `lyrics` | `false` | paroles : **envoie l'artiste et le titre écoutés à lrclib.net** |
 
 Les réponses non encore relevées sont dans `queue.jsonl`, les tâches prévues dans `plan.json`, au même endroit.
 
@@ -71,6 +146,9 @@ Les réponses non encore relevées sont dans `queue.jsonl`, les tâches prévues
 - N'accepte que les requêtes de l'extension (en-tête `X-WLP` + origine `chrome-extension://`, id exact si configuré)
   et refuse tout autre hôte (protection contre le DNS rebinding). Aucune en-tête CORS : une page web ne peut rien lire.
 - Ne contacte jamais Jira, ne lit ni ne stocke aucun jeton ni cookie.
+- Ne contacte rien d'autre sur Internet, sauf la météo et les paroles si tu les actives (voir Réglages).
+- Notifications : Windows réserve souvent cet accès aux applis installées depuis un paquet ; si l'accès est refusé,
+  Perch l'indique une fois et continue sans.
 
 ## Protocole (v1)
 
@@ -79,7 +157,7 @@ Les réponses non encore relevées sont dans `queue.jsonl`, les tâches prévues
 | `GET /wlp/v1/ping` | | `{"app":"notch","version":1,"name":"Perch"}` |
 | `GET /wlp/v1/entries` | | `{"entries":[{"id","start","end","text"}]}` (ms epoch) |
 | `POST /wlp/v1/ack` | `{"ids":[…]}` | `{"removed":n}` |
-| `POST /wlp/v1/plan` | `{"days":[{"date":"YYYY-MM-DD","tasks":[{"key","summary","sec"?,"note"?,"done"?}]}], "meetings"?:[{"start","end","title","join"?}]}` | `{"days":n,"meetings":m}` |
+| `POST /wlp/v1/plan` | `{"days":[{"date":"YYYY-MM-DD","tasks":[{"key","summary","sec"?,"note"?,"done"?}]}], "meetings"?:[{"start","end","title","join"?}], "tickets"?:[{"key","summary","status"?}]}` | `{"days":n,"meetings":m,"tickets":t}` |
 
 ## Développer
 

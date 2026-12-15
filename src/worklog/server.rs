@@ -1,6 +1,6 @@
 //! Serveur HTTP minimal sur 127.0.0.1 (std uniquement). Jamais d'en-tête CORS : une page web ne peut pas lire
 //! les réponses, et l'en-tête X-WLP obligatoire force un pré-vol qu'on refuse, donc une page ne peut rien appeler.
-use super::plan::{Day, Meeting, Plans};
+use super::plan::{Day, Meeting, Plans, Ticket};
 use super::queue::Queue;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -12,8 +12,8 @@ pub struct Server { pub addr: SocketAddr }
 /// Dernier appel accepté de l'extension (ms epoch, 0 = jamais) : montré dans l'encoche.
 pub static LAST_OK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
-#[derive(Clone)]
-pub struct Opts { pub extension_id: String, pub name: String }
+#[derive(Clone, Default)]
+pub struct Opts { pub extension_id: String, pub name: String, pub progress: super::progress::Progress }
 
 /// Lie 127.0.0.1:port (0 = port libre, pour les tests) et sert dans un fil dédié.
 pub fn start(port: u16, queue: Queue, plans: Plans, opts: Opts) -> std::io::Result<Server> {
@@ -22,6 +22,7 @@ pub fn start(port: u16, queue: Queue, plans: Plans, opts: Opts) -> std::io::Resu
     std::thread::Builder::new().name("wlp-server".into()).spawn(move || {
         for s in l.incoming().flatten() {
             let (q, p, o) = (queue.clone(), plans.clone(), opts.clone());
+            // un fil par connexion : un relevé en attente ne bloque pas les autres appels
             let _ = std::thread::spawn(move || { let _ = handle(s, &q, &p, &o); });
         }
     })?;
@@ -48,7 +49,8 @@ fn read_req(s: &TcpStream) -> std::io::Result<Req> {
         if let Some((k, v)) = h.split_once(':') { headers.push((k.trim().to_string(), v.trim().to_string())); }
     }
     let len: usize = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
-    let mut body = vec![0; len.min(64 * 1024)];
+    // 256 Kio : la liste des tickets (jusqu'à 500) passe dans le même envoi que le plan
+    let mut body = vec![0; len.min(256 * 1024)];
     r.read_exact(&mut body)?;
     Ok(Req { method, path, headers, body })
 }
@@ -102,8 +104,23 @@ fn handle(s: TcpStream, q: &Queue, p: &Plans, o: &Opts) -> std::io::Result<()> {
     }
     LAST_OK.store(chrono::Local::now().timestamp_millis(), std::sync::atomic::Ordering::Relaxed);
     match (r.method.as_str(), r.path.as_str()) {
-        ("GET", "/wlp/v1/ping") => send(&s, 200, json!({ "app": "notch", "version": super::PROTOCOL_VERSION, "name": o.name })),
+        ("GET", "/wlp/v1/ping") => send(&s, 200, json!({ "app": "notch", "version": super::PROTOCOL_VERSION, "name": o.name,
+            // facultatifs (v0.4.2+) : de quoi diagnostiquer depuis le bouton « Tester » de l'extension
+            "app_version": env!("CARGO_PKG_VERSION"), "tickets": p.ticket_count(), "features": ["tickets", "wait", "progress"] })),
         ("GET", "/wlp/v1/entries") => send(&s, 200, json!({ "entries": q.pending() })),
+        // relevé « en attente » (v0.4.5+) : répond dès qu'une réponse est en file, au plus tard après `wait` s (≤ 30).
+        // Le planner voit ainsi une réponse moins d'une seconde après Entrée, sans interroger en boucle.
+        ("GET", p) if p.starts_with("/wlp/v1/entries?") => {
+            let wait = p.split_once('?').map(|(_, qs)| qs).unwrap_or("").split('&')
+                .find_map(|kv| kv.strip_prefix("wait=")).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0).min(30);
+            let until = std::time::Instant::now() + Duration::from_secs(wait);
+            let mut list = q.pending();
+            while list.is_empty() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(200));
+                list = q.pending();
+            }
+            send(&s, 200, json!({ "entries": list }))
+        }
         ("POST", "/wlp/v1/ack") => {
             let ids: Vec<String> = match serde_json::from_slice::<serde_json::Value>(&r.body).ok().and_then(|v| serde_json::from_value(v["ids"].clone()).ok()) {
                 Some(v) => v,
@@ -121,11 +138,28 @@ fn handle(s: TcpStream, q: &Queue, p: &Plans, o: &Opts) -> std::io::Result<()> {
             let meetings = if v.get("meetings").is_some() {
                 match serde_json::from_value::<Vec<Meeting>>(v["meetings"].clone()) { Ok(m) => Some(m), Err(_) => return send(&s, 400, json!({ "error": "meetings illisibles" })) }
             } else { None };
+            // « tickets » aussi (tickets Jira de l'utilisateur, pour l'autocomplétion) : absent = on garde la liste connue
+            let tickets = if v.get("tickets").is_some() {
+                match serde_json::from_value::<Vec<Ticket>>(v["tickets"].clone()) { Ok(t) => Some(t), Err(_) => return send(&s, 400, json!({ "error": "tickets illisibles" })) }
+            } else { None };
             let r1 = p.put(days);
             let r2 = meetings.map(|m| p.put_meetings(m)).transpose();
-            match (r1, r2) {
-                (Ok(n), Ok(m)) => send(&s, 200, json!({ "days": n, "meetings": m })),
-                (Err(e), _) | (_, Err(e)) => send(&s, 400, json!({ "error": e.to_string() })),
+            let r3 = tickets.map(|t| p.put_tickets(t)).transpose();
+            match (r1, r2, r3) {
+                (Ok(n), Ok(m), Ok(t)) => {
+                    let mut out = json!({ "days": n, "meetings": m });
+                    if let Some(t) = t { out["tickets"] = json!(t); }   // réponse inchangée pour une ancienne extension
+                    send(&s, 200, out)
+                }
+                (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => send(&s, 400, json!({ "error": e.to_string() })),
+            }
+        }
+        // téléchargements Chrome en cours (v0.4.5+, si l'utilisateur l'a activé dans l'extension)
+        ("POST", "/wlp/v1/progress") => {
+            let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            match serde_json::from_value::<Vec<super::progress::Item>>(v["items"].clone()) {
+                Ok(items) => send(&s, 200, json!({ "items": o.progress.put(items) })),
+                Err(_) => send(&s, 400, json!({ "error": "items attendus" })),
             }
         }
         _ => send(&s, 404, json!({ "error": "inconnu" })),
