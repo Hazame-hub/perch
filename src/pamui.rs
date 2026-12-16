@@ -94,13 +94,35 @@ fn run(c: &Cmd, args: &[&str]) -> Result<(i32, String, String), String> {
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; p.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
     let mut child = p.spawn().map_err(|e| format!("pamssh : {e}"))?;
+    // la sortie est lue pendant que pamssh tourne : avec des centaines de serveurs, le JSON dépasse le tampon
+    // du tube (4 Ko sous Windows) et pamssh resterait bloqué à écrire si on attendait la fin pour la lire
+    let reader = |r: Option<Box<dyn std::io::Read + Send>>| {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let (b, done) = (buf.clone(), Arc::new(AtomicBool::new(r.is_none())));
+        let d = done.clone();
+        if let Some(mut r) = r {
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = r.read(&mut chunk) { if n == 0 { break; } b.lock().unwrap().extend_from_slice(&chunk[..n]); }
+                d.store(true, Ordering::SeqCst);
+            });
+        }
+        (buf, done)
+    };
+    use std::io::Read;
+    let (out, out_done) = reader(child.stdout.take().map(|x| Box::new(x) as Box<dyn std::io::Read + Send>));
+    let (err, err_done) = reader(child.stderr.take().map(|x| Box::new(x) as Box<dyn std::io::Read + Send>));
     let t0 = Instant::now();
-    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
-        if t0.elapsed() > Duration::from_secs(30) { let _ = child.kill(); return Err("pamssh : pas de réponse".into()); }
+    let code = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? { break st.code().unwrap_or(-1); }
+        if t0.elapsed() > Duration::from_secs(45) { let _ = child.kill(); return Err("pamssh : pas de réponse".into()); }
         std::thread::sleep(Duration::from_millis(100));
-    }
-    let o = child.wait_with_output().map_err(|e| e.to_string())?;
-    Ok((o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()))
+    };
+    // un processus lancé par pamssh (son agent) peut garder le tube ouvert : on n'attend pas la fin du tube plus de 2 s
+    let t1 = Instant::now();
+    while !(out_done.load(Ordering::SeqCst) && err_done.load(Ordering::SeqCst)) && t1.elapsed() < Duration::from_secs(2) { std::thread::sleep(Duration::from_millis(20)); }
+    let text = |b: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap()).into_owned();
+    Ok((code, text(&out), text(&err)))
 }
 
 fn first_line(s: &str) -> String { s.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| short(l.trim_start_matches("pamssh:").trim(), 80)).unwrap_or_else(|| "erreur".into()) }
@@ -302,5 +324,19 @@ impl App {
             if pill(ui, "Chercher", false, true).hover_tr("Cherche pamssh.exe dans le PATH, %LOCALAPPDATA%\\Programs\\pamssh, ton profil et Téléchargements").clicked() { self.pam.rescan(); }
         });
         if let Some(e) = err.filter(|_| !ok) { ui.label(rt(short(&e, 110)).font(reg(11.5)).color(pal().warn)); }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn grosse_sortie() {
+        // 300 Ko sur la sortie : ne doit pas bloquer pamssh (tube plein)
+        let c = Cmd { exe: "/bin/sh".into(), pre: vec!["-c", "head -c 300000 /dev/zero | tr '\\\\0' x; echo; echo fin >&2"] };
+        let (code, out, err) = run(&c, &[]).unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(out.trim().len(), 300_000);
+        assert_eq!(err.trim(), "fin");
     }
 }
