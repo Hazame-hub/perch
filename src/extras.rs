@@ -57,6 +57,10 @@ pub(crate) struct Extras {
     pub teams: ui::teams::Teams,
     /// début de la réunion de l'agenda qu'on a rejointe (annoncée une fois)
     pub joined: Option<i64>,
+    /// réunion choisie quand plusieurs se chevauchent (début, titre) ; None = Perch devine
+    pub chosen_meeting: Option<(i64, String)>,
+    /// tâche liée à l'appel en cours (« Lier une tâche ») : le temps de l'appel y va à la fin
+    pub call_task: Option<String>,
 }
 
 impl Extras {
@@ -66,6 +70,8 @@ impl Extras {
             audio: Audio::start(w(ctx)),
             teams: ui::teams::Teams::start(w(ctx)),
             joined: None,
+            chosen_meeting: None,
+            call_task: None,
             bright: Brightness::start(w(ctx)),
             bt: if cfg.bluetooth { Bluetooth::start(w(ctx)) } else { Bluetooth::start(|| {}) },
             notifs: Notifs::start(cfg.notifications, w(ctx)),
@@ -116,7 +122,7 @@ impl App {
                 if let Some(call) = self.x.calls.feed(now, &self.x.usage.mic) { self.x.pending_call = Some(call); }
             }
             // Teams n'est relevé que pendant un appel ou autour d'une réunion de l'agenda
-            let near = self.plans.next_meeting(now).is_some_and(|m| m.start - now <= 10 * 60_000 && m.end > now);
+            let near = self.meeting_now(now).is_some_and(|m| m.start - now <= 10 * 60_000);
             self.x.teams.watch(self.cfg.calls && (near || !self.x.usage.mic.is_empty()));
             self.joined_tick(now);
             if self.cfg.stats { self.x.stats = self.x.sampler.sample().or(self.x.stats); }
@@ -218,17 +224,43 @@ impl App {
     /// La question attend pendant un appel (micro utilisé depuis plus d'une minute) et en plein écran.
     pub(crate) fn busy(&self) -> bool { self.x.hidden || (self.cfg.calls && self.x.calls.current(now_ms()).is_some()) }
     /// Pendant un appel, l'inactivité clavier/souris ne remet pas la période à zéro.
-    /// Réunion de l'agenda rejointe : une fenêtre Teams porte son titre, ou un appel a commencé
-    /// au plus 10 min avant son début.
+    /// Réunions en cours ou qui commencent dans les 45 min (plusieurs quand elles se chevauchent).
+    pub(crate) fn meetings_now(&self, now: i64) -> Vec<perch::worklog::plan::Meeting> {
+        self.plans.meetings_between(now, now + 45 * 60_000)
+    }
+    /// LA réunion du moment : celle choisie à la main, sinon celle dont Teams montre la fenêtre, sinon la première.
+    pub(crate) fn meeting_now(&self, now: i64) -> Option<perch::worklog::plan::Meeting> {
+        let list = self.meetings_now(now);
+        if let Some((s, t)) = &self.x.chosen_meeting && let Some(m) = list.iter().find(|m| m.start == *s && &m.title == t) { return Some(m.clone()); }
+        let wins = self.x.teams.seen().windows;
+        list.iter().find(|m| wins.iter().any(|w| perch::worklog::call::window_is_meeting(w, &m.title))).cloned().or_else(|| list.into_iter().next())
+    }
+    /// Réunion à laquelle rattacher un appel [start, end] : la réunion choisie si elle le recouvre,
+    /// sinon celle qui le recouvre le plus.
+    pub(crate) fn meeting_for_call(&self, start: i64, end: i64) -> Option<perch::worklog::plan::Meeting> {
+        let list = self.plans.meetings_between(start, end);
+        if let Some((s, t)) = &self.x.chosen_meeting && let Some(m) = list.iter().find(|m| m.start == *s && &m.title == t) { return Some(m.clone()); }
+        list.into_iter().max_by_key(|m| m.end.min(end) - m.start.max(start))
+    }
+    /// Choisir la réunion où l'on est (plusieurs à la même heure).
+    pub(crate) fn choose_meeting(&mut self, m: &perch::worklog::plan::Meeting) {
+        self.x.chosen_meeting = Some((m.start, m.title.clone()));
+        self.x.joined = None;
+    }
+    /// Réunion de l'agenda rejointe : une fenêtre Teams porte son titre, ou (pour la réunion du moment) un appel
+    /// a commencé au plus 10 min avant son début.
     pub(crate) fn meeting_joined(&self, m: &perch::worklog::plan::Meeting) -> bool {
         let n = now_ms();
         if m.start - n > 10 * 60_000 || m.end <= n { return false; }
         if self.x.teams.seen().windows.iter().any(|w| perch::worklog::call::window_is_meeting(w, &m.title)) { return true; }
+        // plusieurs réunions à la fois : un appel ne dit pas laquelle, seulement la réunion du moment
+        if self.meeting_now(n).is_none_or(|x| x.start != m.start || x.title != m.title) { return false; }
         self.x.calls.current(n).is_some_and(|(s, _)| s >= m.start - 10 * 60_000 && s < m.end)
     }
     /// Annonce une fois « Réunion rejointe » et range la carte d'alerte de la réunion.
     fn joined_tick(&mut self, now: i64) {
-        let Some(m) = self.plans.next_meeting(now).filter(|m| m.start - now <= 10 * 60_000 && m.end > now) else { return };
+        if self.x.chosen_meeting.as_ref().is_some_and(|(s, _)| self.meetings_now(now).iter().all(|m| m.start != *s)) { self.x.chosen_meeting = None; }
+        let Some(m) = self.meeting_now(now).filter(|m| m.start - now <= 10 * 60_000) else { return };
         if self.x.joined == Some(m.start) || !self.meeting_joined(&m) { return; }
         self.x.joined = Some(m.start);
         if self.view == View::Meeting { self.view = View::Collapsed; self.meeting_card = None; }
@@ -240,7 +272,7 @@ impl App {
         if self.call_autolog(c.start, c.end) { return; }
         let mins = (c.end - c.start) / 60_000;
         // une réunion de l'agenda recouvre l'appel : son titre ; sinon « Appel Teams »
-        let label = self.plans.meetings_between(c.start, c.end).into_iter().next().map(|m| format!("Réunion : {}", m.title))
+        let label = self.meeting_for_call(c.start, c.end).map(|m| format!("Réunion : {}", m.title))
             .unwrap_or_else(|| format!("Appel {}", c.app));
         self.open_ask(c.end.max(now_ms() - 60_000));
         self.text = label;
@@ -397,6 +429,7 @@ impl App {
         // le micro coupé dans Teams compte (Windows ne le voit pas) ; sinon celui de Windows
         let teams = self.x.teams.seen().mic_muted;
         let muted = teams.unwrap_or(false) || self.x.audio.mic_muted() == Some(true);
+        let mut link = false;
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
             let only_cam = self.x.usage.mic.is_empty();
@@ -405,8 +438,10 @@ impl App {
             if !self.x.usage.mic.is_empty() { who.push(format!("Micro : {}", self.x.usage.mic.join(", "))); }
             if !self.x.usage.cam.is_empty() { who.push(format!("Caméra : {}", self.x.usage.cam.join(", "))); }
             let t = match self.x.calls.current(now_ms()) { Some((s, _)) => format!("Appel en cours · {}", mmss((now_ms() - s) as f64 / 1000.0)), None => who.join(" · ") };
-            ui.label(rt(short(&t, 48)).font(reg(13.0)).color(INK));
+            ui.label(rt(short(&t, if self.in_call() { 30 } else { 48 })).font(reg(13.0)).color(INK));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.in_call() && pill(ui, if self.x.call_task.is_some() { "Changer la tâche" } else { "Lier une tâche" }, false, true)
+                    .hover_tr("Choisis le ticket de cet appel, ou tape le nom d'une nouvelle tâche : le temps de l'appel y sera saisi à la fin").clicked() { link = true; }
                 if (teams.is_some() || self.x.audio.mic_muted().is_some()) && pill(ui, if muted { "Rétablir le micro" } else { "Couper le micro" }, muted, true).clicked() {
                     // Teams présent : on appuie sur son bouton micro ; le micro de Windows n'est rétabli que s'il était coupé
                     let win_muted = self.x.audio.mic_muted() == Some(true);
@@ -418,6 +453,10 @@ impl App {
                 }
             });
         });
+        if link { self.ask_task(crate::more::After::Call); }
+        if let Some(t) = self.x.call_task.clone().filter(|_| self.in_call()) {
+            ui.label(rt(format!("{} {}", tr("Lié à"), short(&t, 50))).font(reg(12.0)).color(pal().ok));
+        }
         ui.add_space(4.0);
     }
 
@@ -585,6 +624,7 @@ impl App {
                 }
             }
             self.pam_hosts(ui, &hit);
+            self.pam_rdp(ui, &hit);
             if !cmds.is_empty() {
                 ui.add_space(4.0);
                 ui.label(rt("Dernières commandes").font(bold(12.0)).color(SUB));
