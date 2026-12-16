@@ -12,6 +12,7 @@ pub mod notifs;
 pub mod privacy;
 pub mod spring;
 pub mod stats;
+pub mod teams;
 pub mod sys;
 pub mod winx;
 pub mod wintools;

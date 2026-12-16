@@ -669,6 +669,9 @@ impl App {
         ui.add_space(6.0);
         if self.coder_settings(ui) { changed = true; }
         ui.add_space(6.0);
+        if self.gitlab_settings(ui) { changed = true; }
+        self.pam_settings(ui);
+        ui.add_space(6.0);
         if self.ics_settings(ui) { changed = true; }
         if changed {
             ui::lang::set_lang(if self.cfg.english { "en" } else { "fr" });

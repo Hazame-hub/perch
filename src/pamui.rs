@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use design::card;
 
 #[derive(Default)]
-pub(crate) struct PamSt { pub st: Option<Status>, pub err: Option<String> }
+pub(crate) struct PamSt { pub st: Option<Status>, pub err: Option<String>, pub exe: Option<String>, pub searched: bool }
 
 /// Comment lancer pamssh : `pamssh.exe` du PATH, puis %LOCALAPPDATA%\Programs\pamssh, sinon `py -m pamssh.cli` (ancienne version Python).
 #[derive(Clone)]
@@ -27,6 +27,66 @@ fn which(name: &str) -> Option<std::path::PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
+/// Remplace les %VARIABLES% d'un chemin du registre.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn expand(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.split('%');
+    if let Some(f) = it.next() { out.push_str(f); }
+    let rest: Vec<&str> = it.collect();
+    let mut i = 0;
+    while i < rest.len() {
+        if i + 1 < rest.len() && let Ok(v) = std::env::var(rest[i]) { out.push_str(&v); out.push_str(rest[i + 1]); i += 2; }
+        else { out.push('%'); out.push_str(rest[i]); i += 1; }
+    }
+    out
+}
+
+/// PATH tel qu'il est enregistré maintenant (utilisateur + système) : Perch peut avoir été lancé avant
+/// que pamssh soit ajouté au PATH, son propre PATH est alors périmé.
+#[cfg(windows)]
+fn fresh_path() -> Vec<std::path::PathBuf> {
+    let mut v = Vec::new();
+    for key in [r"HKCU\Environment", r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"] {
+        let mut c = std::process::Command::new("reg.exe");
+        c.args(["query", key, "/v", "Path"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+        let Ok(o) = c.output() else { continue };
+        for l in String::from_utf8_lossy(&o.stdout).lines() {
+            let Some(i) = l.find("REG_") else { continue };
+            let val = l[i..].splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim();
+            v.extend(val.split(';').map(str::trim).filter(|d| !d.is_empty()).map(|d| std::path::PathBuf::from(expand(d))));
+        }
+    }
+    v
+}
+#[cfg(not(windows))]
+fn fresh_path() -> Vec<std::path::PathBuf> { Vec::new() }
+
+/// Où chercher pamssh, dans l'ordre : PATH de Perch, PATH enregistré, dossier conseillé, puis les endroits
+/// où on pose souvent un .exe téléchargé (profil, Téléchargements, bin).
+fn candidates() -> Vec<Cmd> {
+    let exe = if cfg!(windows) { "pamssh.exe" } else { "pamssh" };
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    dirs.extend(fresh_path());
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        let l = std::path::PathBuf::from(l);
+        dirs.push(l.join("Programs").join("pamssh"));
+        dirs.push(l.join("pamssh"));
+    }
+    if let Some(h) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
+        let h = std::path::PathBuf::from(h);
+        for d in ["", "bin", ".local/bin", "Downloads/pamssh", "Downloads", "Documents/pamssh", "Desktop"] { dirs.push(if d.is_empty() { h.clone() } else { h.join(d) }); }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut cands: Vec<Cmd> = dirs.into_iter().map(|d| d.join(exe)).filter(|p| p.is_file())
+        .filter(|p| seen.insert(p.to_string_lossy().to_lowercase())).map(|e| Cmd { exe: e, pre: vec![] }).collect();
+    for py in if cfg!(windows) { ["py.exe", "python.exe"] } else { ["python3", "python"] } {
+        if let Some(e) = which(py) { cands.push(Cmd { exe: e, pre: vec!["-m", "pamssh.cli"] }); break; }
+    }
+    cands
+}
+
 /// Lance pamssh sans fenêtre (30 s au plus) : (code de retour, sortie).
 fn run(c: &Cmd, args: &[&str]) -> Result<(i32, String, String), String> {
     let mut p = std::process::Command::new(&c.exe);
@@ -34,13 +94,35 @@ fn run(c: &Cmd, args: &[&str]) -> Result<(i32, String, String), String> {
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; p.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
     let mut child = p.spawn().map_err(|e| format!("pamssh : {e}"))?;
+    // la sortie est lue pendant que pamssh tourne : avec des centaines de serveurs, le JSON dépasse le tampon
+    // du tube (4 Ko sous Windows) et pamssh resterait bloqué à écrire si on attendait la fin pour la lire
+    let reader = |r: Option<Box<dyn std::io::Read + Send>>| {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let (b, done) = (buf.clone(), Arc::new(AtomicBool::new(r.is_none())));
+        let d = done.clone();
+        if let Some(mut r) = r {
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = r.read(&mut chunk) { if n == 0 { break; } b.lock().unwrap().extend_from_slice(&chunk[..n]); }
+                d.store(true, Ordering::SeqCst);
+            });
+        }
+        (buf, done)
+    };
+    use std::io::Read;
+    let (out, out_done) = reader(child.stdout.take().map(|x| Box::new(x) as Box<dyn std::io::Read + Send>));
+    let (err, err_done) = reader(child.stderr.take().map(|x| Box::new(x) as Box<dyn std::io::Read + Send>));
     let t0 = Instant::now();
-    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
-        if t0.elapsed() > Duration::from_secs(30) { let _ = child.kill(); return Err("pamssh : pas de réponse".into()); }
+    let code = loop {
+        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? { break st.code().unwrap_or(-1); }
+        if t0.elapsed() > Duration::from_secs(45) { let _ = child.kill(); return Err("pamssh : pas de réponse".into()); }
         std::thread::sleep(Duration::from_millis(100));
-    }
-    let o = child.wait_with_output().map_err(|e| e.to_string())?;
-    Ok((o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()))
+    };
+    // un processus lancé par pamssh (son agent) peut garder le tube ouvert : on n'attend pas la fin du tube plus de 2 s
+    let t1 = Instant::now();
+    while !(out_done.load(Ordering::SeqCst) && err_done.load(Ordering::SeqCst)) && t1.elapsed() < Duration::from_secs(2) { std::thread::sleep(Duration::from_millis(20)); }
+    let text = |b: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&b.lock().unwrap()).into_owned();
+    Ok((code, text(&out), text(&err)))
 }
 
 fn first_line(s: &str) -> String { s.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| short(l.trim_start_matches("pamssh:").trim(), 80)).unwrap_or_else(|| "erreur".into()) }
@@ -50,35 +132,31 @@ impl Pam {
         let p = Pam { st: Default::default(), kick: Arc::new(AtomicBool::new(true)), cmd: Default::default(), msg: Default::default(), warned: 0 };
         let (st, kick, cmd, ctx) = (p.st.clone(), p.kick.clone(), p.cmd.clone(), ctx.clone());
         let _ = std::thread::Builder::new().name("perch-pamssh".into()).spawn(move || {
-            // pamssh installé ? (pamssh.exe, sinon le module Python) ; rien ne s'affiche s'il ne l'est pas
-            let exe = if cfg!(windows) { "pamssh.exe" } else { "pamssh" };
-            let mut cands: Vec<Cmd> = Vec::new();
-            if let Some(e) = which(exe) { cands.push(Cmd { exe: e, pre: vec![] }); }
-            // emplacement conseillé par le README de pamssh (version Rust, un seul .exe)
-            if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-                let e = std::path::PathBuf::from(l).join("Programs").join("pamssh").join(exe);
-                if e.is_file() { cands.push(Cmd { exe: e, pre: vec![] }); }
-            }
-            for py in if cfg!(windows) { ["py.exe", "python.exe"] } else { ["python3", "python"] } {
-                if let Some(e) = which(py) { cands.push(Cmd { exe: e, pre: vec!["-m", "pamssh.cli"] }); break; }
-            }
+            // pamssh installé ? On le cherche au démarrage puis chaque minute tant qu'il n'est pas trouvé
+            // (installation ou PATH changé en cours de journée) ; rien ne s'affiche s'il ne l'est pas.
             let mut found: Option<Cmd> = None;
             let mut last = Instant::now() - Duration::from_secs(3600);
-            let mut tries = 0;
             loop {
                 std::thread::sleep(Duration::from_secs(2));
                 let due = kick.swap(false, Ordering::SeqCst) || last.elapsed() >= Duration::from_secs(60);
                 if !due { continue; }
                 last = Instant::now();
+                if found.as_ref().is_some_and(|c| !c.exe.is_file()) { found = None; }
                 if found.is_none() {
-                    // on cherche au démarrage puis toutes les 10 min (installation en cours de journée)
-                    if tries > 0 && tries % 10 != 0 { tries += 1; continue; }
-                    tries += 1;
-                    for c in &cands {
-                        if let Ok((_, out, _)) = run(c, &["status", "--json"]) && pam::parse_status(&out).is_some() { found = Some(c.clone()); break; }
+                    let mut why = None;
+                    for c in candidates() {
+                        match run(&c, &["status", "--json"]) {
+                            Ok((_, out, _)) if pam::parse_status(&out).is_some() => { found = Some(c); break; }
+                            Ok((_, out, err)) if c.pre.is_empty() => why = Some(format!("{} : {}", c.exe.display(), first_line(if err.trim().is_empty() { &out } else { &err }))),
+                            Err(e) if c.pre.is_empty() => why = Some(e),
+                            _ => {}
+                        }
                     }
-                    let Some(c) = &found else { continue };
-                    *cmd.lock().unwrap() = Some(c.clone());
+                    let mut g = st.lock().unwrap();
+                    g.searched = true;
+                    g.exe = found.as_ref().map(|c| c.exe.display().to_string());
+                    if found.is_none() { g.st = None; g.err = why; ctx.request_repaint(); continue; }
+                    *cmd.lock().unwrap() = found.clone();
                 }
                 let Some(c) = &found else { continue };
                 let r = run(c, &["status", "--json"]);
@@ -93,6 +171,8 @@ impl Pam {
         p
     }
     pub fn status(&self) -> Option<Status> { self.st.lock().unwrap().st.clone() }
+    /// Relance la recherche de pamssh (bouton des réglages).
+    pub fn rescan(&self) { self.kick.store(true, Ordering::SeqCst); }
 
     /// Lance `pamssh <args>` dans un fil ; relit l'état juste après (et encore 8 s plus tard, le temps du MFA).
     pub fn act(&self, args: Vec<String>, ok_text: String) {
@@ -150,7 +230,7 @@ impl App {
         let (mut key, mut disc) = (false, false);
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                let (col, text, sub) = match (s.agent, s.valid, s.expires) {
+                let (col, text, sub) = match (s.agent || s.own_agent, s.valid, s.expires) {
                     (false, _, _) => (pal().over, tr("ssh-agent arrêté"), String::new()),
                     (_, true, Some(e)) => (if e - n < 15 * 60_000 { pal().warn } else { pal().ok }, format!("{} · {}", tr("Clé valide"), left(e - n)), format!("{} {}", tr("jusqu'à"), hm(e))),
                     (_, true, None) => (pal().ok, tr("Clé valide"), String::new()),
@@ -171,7 +251,7 @@ impl App {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if (s.loaded || k > 0) && pill(ui, "Déconnecter", false, true).hover_tr("Ferme les sessions SSH CyberArk et retire la clé de ssh-agent").clicked() { disc = true; }
                     let label = if s.valid { "Renouveler" } else { "Obtenir une clé" };
-                    if pill(ui, label, !s.valid, s.agent).hover_tr("Ouvre un terminal : mot de passe puis MFA, rien ne passe par Perch").clicked() { key = true; }
+                    if pill(ui, label, !s.valid, s.agent || s.own_agent).hover_tr("Ouvre un terminal : mot de passe puis MFA, rien ne passe par Perch").clicked() { key = true; }
                 });
             });
             if let Some(e) = self.pam.st.lock().unwrap().err.clone() { ui.label(rt(short(&e, 80)).font(reg(11.5)).color(pal().warn)); }
@@ -224,5 +304,39 @@ impl App {
 
     pub(crate) fn pam_hosts_h(&self) -> f32 {
         self.pam.status().map(|s| { let k = s.hosts.len().min(40); if k == 0 { 0.0 } else { 26.0 + 28.0 * k as f32 } }).unwrap_or(0.0)
+    }
+}
+
+impl App {
+    /// Réglages : où Perch a trouvé pamssh (ou pourquoi il ne le voit pas) + « Chercher ».
+    pub(crate) fn pam_settings(&mut self, ui: &mut egui::Ui) {
+        let (exe, err, searched, ok) = { let g = self.pam.st.lock().unwrap(); (g.exe.clone(), g.err.clone(), g.searched, g.st.is_some()) };
+        ui.horizontal(|ui| {
+            ui.label(rt("CyberArk").font(reg(13.0)).color(SUB));
+            let (d, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().circle_filled(d.center(), 4.0, if ok { pal().ok } else if searched { pal().warn } else { FAINT });
+            let t = match (&exe, searched) {
+                (Some(p), _) => format!("{} · {}", tr("pamssh trouvé"), short(p, 60)),
+                (None, true) => tr("pamssh introuvable : mets pamssh.exe dans %LOCALAPPDATA%\\Programs\\pamssh"),
+                (None, false) => tr("recherche de pamssh…"),
+            };
+            ui.label(rt(t).font(reg(13.0)));
+            if pill(ui, "Chercher", false, true).hover_tr("Cherche pamssh.exe dans le PATH, %LOCALAPPDATA%\\Programs\\pamssh, ton profil et Téléchargements").clicked() { self.pam.rescan(); }
+        });
+        if let Some(e) = err.filter(|_| !ok) { ui.label(rt(short(&e, 110)).font(reg(11.5)).color(pal().warn)); }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn grosse_sortie() {
+        // 300 Ko sur la sortie : ne doit pas bloquer pamssh (tube plein)
+        let c = Cmd { exe: "/bin/sh".into(), pre: vec!["-c", "head -c 300000 /dev/zero | tr '\\\\0' x; echo; echo fin >&2"] };
+        let (code, out, err) = run(&c, &[]).unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(out.trim().len(), 300_000);
+        assert_eq!(err.trim(), "fin");
     }
 }

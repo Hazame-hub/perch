@@ -13,6 +13,7 @@ pub mod coder;
 pub mod comps;
 pub mod config;
 pub mod focus;
+pub mod gitlab;
 pub mod ide;
 pub mod ipcalc;
 pub mod journal;

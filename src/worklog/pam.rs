@@ -12,6 +12,8 @@ pub struct Session { pub pid: u32, pub alias: String }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Status {
     pub agent: bool,
+    /// pamssh utilise son propre agent (v0.6+) : il démarre tout seul, « arrêté » n'est pas une panne
+    pub own_agent: bool,
     pub loaded: bool,
     pub valid: bool,
     /// fin de validité de la clé (ms epoch)
@@ -40,6 +42,7 @@ pub fn parse_status(body: &str) -> Option<Status> {
         .map(|x| Session { pid: x.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32, alias: s(x, "alias") }).collect()).unwrap_or_default();
     Some(Status {
         agent: v.get("agent").and_then(|a| a.as_str()) == Some("running"),
+        own_agent: v.get("agent_kind").and_then(|a| a.as_str()) == Some("pamssh"),
         loaded: flag("loaded"),
         valid: flag("valid"),
         expires: key.get("expires_at").and_then(|x| x.as_str()).and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis()),
@@ -71,7 +74,9 @@ mod tests {
         assert!(st.connected("app01") && !st.connected("web01"));
         assert_eq!(st.sessions[0].pid, 1234);
         let none = parse_status(r#"{"version":1,"agent":"unreachable","key":{"loaded":false,"valid":false},"hosts":[],"sessions":[]}"#).unwrap();
-        assert!(!none.agent && !none.valid && none.expires.is_none());
+        assert!(!none.agent && !none.valid && none.expires.is_none() && !none.own_agent);
+        let own = parse_status(r#"{"version":1,"agent":"unreachable","agent_kind":"pamssh","key":{"loaded":false,"valid":false},"hosts":[],"sessions":[]}"#).unwrap();
+        assert!(own.own_agent && !own.agent);
         assert!(parse_status("{}").is_none());
         assert!(parse_status("Traceback …").is_none());
     }

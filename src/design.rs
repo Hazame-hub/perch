@@ -712,7 +712,9 @@ impl App {
         let n = now_ms();
         let Some(m) = self.plans.next_meeting(n).filter(|m| m.start - n < 45 * 60_000 && m.end > n) else { return };
         let started = m.start <= n;
-        let (green, red) = (pal().ok, pal().over);
+        let joined = self.meeting_joined(&m);
+        // rejointe : tout passe au vert (on y est), sinon rouge quand elle a commencé sans nous
+        let (green, red) = (pal().ok, if joined { pal().ok } else { pal().over });
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 caps(ui, "Réunion");
@@ -740,8 +742,9 @@ impl App {
             });
             ui.horizontal(|ui| {
                 let until = (m.start - n + 59_999) / 60_000;
-                ui.label(rt(if started { tr("En cours") } else { format!("{} {until} min", tr("Commence dans")) }).font(bold(13.5)).color(if started { red } else { green }));
-                if let Some(link) = m.join.clone() {
+                let status = if joined { tr("Rejointe") } else if started { tr("En cours") } else { format!("{} {until} min", tr("Commence dans")) };
+                ui.label(rt(status).font(bold(13.5)).color(if started { red } else { green }));
+                if let Some(link) = m.join.clone().filter(|_| !joined) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if yellow_pill(ui, Some(Icon::Headset), "Rejoindre", true).clicked() { sys::open_url(&link); }
                     });

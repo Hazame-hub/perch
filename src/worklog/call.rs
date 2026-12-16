@@ -36,9 +36,27 @@ impl CallTracker {
     }
 }
 
+/// Une fenêtre Teams porte le titre de la réunion (« Point hebdo | Microsoft Teams ») ?
+pub fn window_is_meeting(window: &str, meeting: &str) -> bool {
+    if !window.contains(" | ") { return false; }
+    let norm = |s: &str| s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    let w = norm(window.split(" | ").next().unwrap_or(window));
+    let m = norm(meeting);
+    if w.chars().count() < 4 || m.chars().count() < 4 { return false; }
+    let head: String = m.chars().take(24).collect();
+    w.contains(&head) || m.contains(&w) && w.chars().count() >= 8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fenetre_reunion() {
+        assert!(window_is_meeting("Point hebdo équipe | Microsoft Teams", "Point  hebdo équipe"));
+        assert!(window_is_meeting("ABC-123 Revue du sprint 42 avec l'équipe produit | Microsoft Teams", "ABC-123 Revue du sprint 42 avec l'équipe produit et support"));
+        assert!(!window_is_meeting("Conversation | Microsoft Teams", "Point hebdo"));
+        assert!(!window_is_meeting("Microsoft Teams", "Teams"));
+    }
     const S: i64 = 1000;
     #[test]
     fn appel_detecte_et_trous_toleres() {
