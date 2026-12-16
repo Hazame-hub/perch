@@ -62,11 +62,13 @@ fn send(mut s: &TcpStream, code: u16, body: serde_json::Value) -> std::io::Resul
     s.flush()
 }
 
-/// Origine admise : l'extension (id exact si configuré, sinon toute extension Chrome/Edge).
+/// Origine admise : l'extension (id exact si configuré, sinon toute extension Chrome/Edge/Firefox).
+/// Firefox envoie « moz-extension://<uuid> », un uuid tiré au hasard à l'installation (propre à chaque profil) :
+/// « extension_id » peut aussi recevoir cet uuid (about:debugging → Ce Firefox → UUID interne).
 /// Sans en-tête Origin (certaines versions de Chrome l'omettent pour une extension qui a la permission
 /// d'hôte), on accepte : une page web envoie toujours Origin, et l'en-tête X-WLP lui impose un pré-vol refusé.
 pub fn origin_ok(origin: Option<&str>, extension_id: &str) -> bool {
-    let ext = |o: &str| o.strip_prefix("chrome-extension://").or_else(|| o.strip_prefix("extension://")).map(|id| id.trim_end_matches('/').to_string());
+    let ext = |o: &str| o.strip_prefix("chrome-extension://").or_else(|| o.strip_prefix("moz-extension://")).or_else(|| o.strip_prefix("extension://")).map(|id| id.trim_end_matches('/').to_string());
     match origin {
         None => true,
         Some(o) => match ext(o) {
