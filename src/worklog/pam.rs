@@ -25,6 +25,8 @@ pub struct Status {
     pub hosts: Vec<Host>,
     /// bureaux à distance (vide avant pamssh 0.8)
     pub rdp: Vec<Rdp>,
+    /// session CyberArk ouverte (pamssh 0.9+) : RDP et renouvellement de clé sans MFA jusqu'à cette heure (ms)
+    pub signin: Option<i64>,
     pub sessions: Vec<Session>,
 }
 
@@ -58,6 +60,8 @@ pub fn parse_status(body: &str) -> Option<Status> {
         expires: key.get("expires_at").and_then(|x| x.as_str()).and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis()),
         hosts,
         rdp,
+        signin: v.get("signin").filter(|x| x.get("active").and_then(|a| a.as_bool()) == Some(true))
+            .map(|x| x.get("expires_at").and_then(|t| t.as_str()).and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis()).unwrap_or(i64::MAX)),
         sessions,
     })
 }
@@ -87,7 +91,9 @@ mod tests {
         let none = parse_status(r#"{"version":1,"agent":"unreachable","key":{"loaded":false,"valid":false},"hosts":[],"sessions":[]}"#).unwrap();
         assert!(!none.agent && !none.valid && none.expires.is_none() && !none.own_agent);
         let own = parse_status(r#"{"version":1,"agent":"unreachable","agent_kind":"pamssh","key":{"loaded":false,"valid":false},"hosts":[],"sessions":[]}"#).unwrap();
-        assert!(own.own_agent && !own.agent && own.rdp.is_empty());
+        assert!(own.own_agent && !own.agent && own.rdp.is_empty() && own.signin.is_none());
+        let si = parse_status(r#"{"version":1,"agent":"running","key":{},"hosts":[],"sessions":[],"signin":{"active":true,"expires_at":"2026-12-15T16:00:00+00:00"}}"#).unwrap();
+        assert_eq!(si.signin, Some(1_797_350_400_000));
         let r = parse_status(r#"{"version":1,"agent":"running","key":{},"hosts":[],"sessions":[],
           "rdp_hosts":[{"alias":"pc42","target":"pc42.example.test","account":"","address":"example.test","connector":"PSM-RDP","workstation":true},{"alias":"bad one","target":"x"}]}"#).unwrap();
         assert_eq!(r.rdp, vec![Rdp { alias: "pc42".into(), target: "pc42.example.test".into(), account: String::new(), workstation: true }]);

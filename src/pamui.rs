@@ -310,7 +310,11 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(rt("Bureaux à distance").font(bold(12.0)).color(SUB));
-            ui.label(rt("· MFA à chaque ouverture").font(reg(11.5)).color(FAINT));
+            match s.signin.filter(|e| *e > now_ms()) {
+                Some(e) if e < i64::MAX => { ui.label(rt(format!("· {} {}", tr("prêt sans MFA jusqu'à"), hm(e))).font(reg(11.5)).color(pal().ok)); }
+                Some(_) => { ui.label(rt("· prêt sans MFA").font(reg(11.5)).color(pal().ok)); }
+                None => { ui.label(rt("· MFA à l'ouverture").font(reg(11.5)).color(FAINT)); }
+            }
         });
         let mut open = None;
         for h in &list {
