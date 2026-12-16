@@ -94,6 +94,31 @@ Une longue commande (build, tests…) finie depuis plus de 30 s s'affiche dans l
 
 Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (désactivable : `update_check`). L'accueil propose alors « Mettre à jour » : Perch télécharge `perch.exe`, vérifie son SHA-256 avec `perch.exe.sha256`, remplace l'exécutable et redémarre. Rien n'est installé sans clic, ni pendant un minuteur.
 
+## Nouveautés v0.13 (petits composants)
+
+- **Anneaux d'activité** (accueil › Activité, ou Bilan › Activité) : saisi / objectif, concentration (minuteur et Pomodoro) / `focus_goal_min`, pauses / `breaks_goal`. Un anneau qui se ferme lâche une petite gerbe. Compteurs dans `rings.json`.
+- **Carte de chaleur** : 12 semaines de temps saisi par jour (survol = total du jour). Le journal garde maintenant 100 jours.
+- **Respirer** : une minute de respiration carrée (fleur qui s'ouvre et se referme). Proposé après une réunion de 45 min ou plus ; compte comme une pause.
+- **20-20-20** : toutes les 20 min d'écran en mode travail, « regarde à 6 m pendant 20 s » (pas pendant un appel, le plein écran ou Ne pas déranger). Option `eye_rest`.
+- **Fuseaux horaires** (lanceur › Fuseaux, ou `heure`) : une règle d'heures à faire glisser, l'heure de chaque ville (`zones`, « Libellé|Zone IANA »), point vert pendant les heures de bureau. Entrée copie la ligne.
+- **Chrono libre : tours** : bouton « Tour », les tours glissent sous le temps, le meilleur en vert, le pire en rouge.
+- **Pipelines** : `POST http://127.0.0.1:47822/pipeline` (même garde que `/notify` : en-tête `X-WLP: 1`) avec `{"name","status","stages":[{"name","status"}],"url"?,"id"?}`. Pendant l'exécution : île repliée avec un point par étape ; à la fin, badge vert ou rouge. Exemple :
+  `curl -s -H "X-WLP: 1" -d '{"name":"deploy","status":"running","stages":[{"name":"build","status":"success"},{"name":"test","status":"running"}]}' http://127.0.0.1:47822/pipeline`
+- **Débit réseau** : pendant un gros transfert (> 1,5 Mo/s), l'encoche repliée montre une petite courbe et le débit. Option `net_spark`.
+
+## Nouveautés v0.12 (saisie rapide et outils)
+
+- **Saisie rapide** (onglet Minuteur) : fais glisser la règle sur une durée puis **Entrée** (ou « Saisir ») : ce temps, fini maintenant, part sur la tâche du moment par la même file que les réponses (l'extension le relève). Sans tâche choisie, Perch la demande d'abord.
+- **Outils du lanceur** : pastilles ou recherche directe.
+  - `10.0.0.5/24`, `10.0.0.5 255.255.255.0`, `2001:db8::/48` : calculatrice IP (réseau, masque, diffusion, plage d'hôtes, nombre d'hôtes ; IPv6 aussi). Clic sur une ligne = copier.
+  - `ping hôte`, `port hôte:443` : joignable ? (temps en ms). `réseau` : nom du PC, IP locale, Wi-Fi (SSID, signal), VPN, IP publique sur clic (api.ipify.org).
+  - `uuid`, `mdp` : UUID v4 et mot de passe (aléa du système, copié **hors historique** du presse-papiers, celui de Perch comme celui de Windows).
+  - `decode` : décode le dernier texte copié (JWT avec dates d'émission et d'expiration, JSON mis en forme, Base64, horodatage Unix, date ISO). Coller un JWT ou du JSON dans la recherche marche aussi.
+  - `pipette` : couleur sous le curseur en direct ; un clic n'importe où copie `#RRGGBB`, Échap annule.
+- **Serveurs CyberArk** : pastille « port SSH joignable » à côté de chaque serveur (test TCP toutes les 2 min, lanceur ouvert seulement).
+- **Notes** : chaque note est aussi ajoutée à `Documents\Perch\notes\AAAA-MM-JJ.md` (option `notes_md`).
+- **Son de concentration** : bruit brun ou pluie (bruit rose) généré par Perch pendant le travail d'un Pomodoro, coupé pendant les pauses ; lien facultatif (radio lo-fi) ouvert au début. Réglages : `focus_sound` (`""`, `brown`, `pink`), `focus_volume`, `focus_url`.
+
 ## Nouveautés v0.8 (design)
 
 - **Survol en onglets** : Accueil · Minuteur · Agenda · Fichiers · Presse-papiers · Lanceur. La pastille de l'onglet glisse ;

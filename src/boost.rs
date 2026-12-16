@@ -71,6 +71,8 @@ impl App {
         self.update_tick();
         self.coder_tick();
         self.pam_tick();
+        self.focus_sound_tick();
+        self.comps_tick();
         self.stretch_tick();
         self.integr_tick();
         // « commande terminée » (machine distante via SSH)

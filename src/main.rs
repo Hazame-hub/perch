@@ -15,8 +15,10 @@ mod upd;
 mod coderui;
 mod pamui;
 mod integr;
+mod toolsui;
+mod compsui;
 
-use chrono::{Local, TimeZone, Timelike};
+use chrono::{Datelike, Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
 use perch::worklog::{config::{data_dir, Config}, focus::Focus, notes::{Clip, ClipData, ClipFilter, Notes}, plan::{Meeting, Plans, Task, Ticket}, queue::Queue, schedule::*, server};
 use std::sync::Arc;
@@ -95,7 +97,7 @@ fn fonts(ctx: &egui::Context) {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum View { Guide, Review, Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder, Timer, PomoEnd }
+enum View { Guide, Review, Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder, Timer, PomoEnd, Activity, Breathe }
 
 /// Message dans l'encoche repliée. Avec une icône, c'est une « action » façon île dynamique : l'encoche se
 /// rétracte en pastille, un badge rond surgit avec un rebond, puis le texte glisse à côté.
@@ -451,7 +453,7 @@ impl App {
                 vec2(540.0, self.measured(View::Peek, est))
             }
             View::Meeting => vec2(470.0, 104.0),
-            View::Notes => vec2(500.0, 116.0 + 30.0 * self.notes.list().len().min(5) as f32),
+            View::Notes => vec2(500.0, if self.cfg.notes_md { 140.0 } else { 116.0 } + 30.0 * self.notes.list().len().min(5) as f32),
             View::Clips => {
                 let st = self.clips.store.lock().unwrap();
                 let v = st.view(&self.clip_q, self.clip_filter);
@@ -469,6 +471,8 @@ impl App {
             View::Reminder => vec2(470.0, 104.0),
             View::Timer => vec2(560.0, self.measured(View::Timer, 240.0)),
             View::PomoEnd => vec2(500.0, 104.0),
+            View::Activity => vec2(540.0, self.measured(View::Activity, 360.0)),
+            View::Breathe => vec2(520.0, self.measured(View::Breathe, 240.0)),
             View::Guide => vec2(560.0, 160.0),
             View::Review => vec2(640.0, self.review_h()),
             View::Collapsed if self.hud().is_some() => vec2(300.0, 36.0),
@@ -481,7 +485,7 @@ impl App {
                     let w = ctx.fonts_mut(|f| f.layout_no_wrap(t.text.clone(), reg(13.5), INK).size().x);
                     vec2((w + 70.0).clamp(220.0, 620.0), 38.0)
                 }
-                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.in_call() || !self.x.progress.active().is_empty() || self.dnd_on() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
+                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.running_pipe().is_some() || self.net_busy().is_some() || self.in_call() || !self.x.progress.active().is_empty() || self.dnd_on() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
                 None => vec2(if media { 250.0 } else { 220.0 }, 34.0),
             },
         }
@@ -714,7 +718,7 @@ impl eframe::App for App {
                 else { ctx.request_repaint_after(Duration::from_millis(50)); }
             }
             let dragging = ctx.input(|i| !i.raw.hovered_files.is_empty());
-            if (matches!(self.view, View::Peek | View::Timer | View::Agenda | View::Mirror | View::Settings) || (self.view == View::Summary && self.entered)
+            if (matches!(self.view, View::Peek | View::Timer | View::Agenda | View::Mirror | View::Settings | View::Activity) || (self.view == View::Summary && self.entered)
                 || (self.view == View::Remind && self.m.remind_text.is_empty()) || (self.view == View::Shelf && !dragging) || (self.view == View::Launcher && self.x.launch_q.is_empty())
                 || (self.view == View::Clips && !self.clips.has_target() && self.clip_q.is_empty())) && !self.x.hidden
                 && (self.entered || self.shown.1.elapsed() > Duration::from_millis(2500)) {
@@ -746,7 +750,7 @@ impl eframe::App for App {
         let mut child = root.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_opacity(settle * settle);
         child.set_clip_rect(shape);
-        let measure = matches!(self.view, View::Peek | View::Timer);
+        let measure = matches!(self.view, View::Peek | View::Timer | View::Activity | View::Breathe);
         if settle > 0.05 || measure {
             let top = child.cursor().top();
             if design::is_tab(self.view) { self.tab_strip(&mut child); }
@@ -771,6 +775,8 @@ impl eframe::App for App {
                 View::Reminder => self.reminder_view(&mut child),
                 View::Guide => self.guide_view(&mut child),
                 View::Review => self.review_view(&mut child),
+                View::Activity => self.activity_view(&mut child),
+                View::Breathe => self.breathe_view(&mut child),
             }
             if measure { self.m.measured = Some((self.view, child.min_rect().bottom() - top)); }
         }
@@ -901,6 +907,8 @@ impl App {
             return;
         }
         if self.download_collapsed(ui) { return; }
+        if self.pipe_collapsed(ui) { return; }
+        if self.net_collapsed(ui) { return; }
         // ne pas déranger : la lune violette des modes de concentration
         if self.dnd_on() && self.music().is_none_or(|m| !m.playing) {
             let until = self.m.dnd_until;
@@ -1088,7 +1096,16 @@ impl App {
     }
 
     fn notes_view(&mut self, ui: &mut egui::Ui) {
-        self.header(ui, "Notes", "gardées sur ce PC");
+        self.header(ui, "Notes", if self.cfg.notes_md { "gardées sur ce PC · copiées dans le fichier du jour (Markdown)" } else { "gardées sur ce PC" });
+        if self.cfg.notes_md {
+            let day = perch::worklog::notes::markdown_dir().join(format!("{}.md", Local::now().format("%Y-%m-%d")));
+            ui.horizontal(|ui| {
+                let l = ui.add(egui::Label::new(rt(if day.exists() { "Ouvrir le fichier du jour ›" } else { "Le fichier du jour sera créé à la première note" }).font(bold(12.0))
+                    .color(if day.exists() { pal().accent } else { FAINT })).sense(egui::Sense::click()));
+                if day.exists() && l.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { ui::files::open(&day); }
+                if day.exists() && ui.add(egui::Label::new(rt("Dossier").font(reg(12.0)).color(SUB)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { ui::files::reveal(&day); }
+            });
+        }
         ui.add_space(4.0);
         let r = ui.add(egui::TextEdit::singleline(&mut self.note_text).hint_text(rt("Une idée, un truc à ne pas oublier… (Entrée)").color(FAINT))
             .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
@@ -1096,6 +1113,9 @@ impl App {
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.note_text.trim().is_empty() {
             let t = std::mem::take(&mut self.note_text);
             match self.notes.add(now_ms(), &t) { Ok(_) => {} Err(e) => self.toast(format!("Note non enregistrée : {e}"), pal().warn, 4.0) }
+            if self.cfg.notes_md && let Err(e) = perch::worklog::notes::append_markdown(&perch::worklog::notes::markdown_dir(), now_ms(), &t) {
+                self.toast(format!("Fichier du jour : {e}"), pal().warn, 4.0);
+            }
             r.request_focus();
         }
         ui.add_space(4.0);

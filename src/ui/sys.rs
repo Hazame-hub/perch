@@ -341,6 +341,34 @@ mod win {
         Some(img)
     }
 
+    /// Comme `write`, mais marqué « à ne pas surveiller » : ni l'historique de Perch ni celui de Windows ne le gardent.
+    pub fn write_secret(fmt: u32, data: &[u8]) -> bool {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+        unsafe {
+            if !open() { return false; }
+            let put = |f: u32, d: &[u8]| -> Option<()> {
+                let g = GlobalAlloc(GMEM_MOVEABLE, d.len().max(1)).ok()?;
+                let p = GlobalLock(g) as *mut u8;
+                if p.is_null() { return None; }
+                std::ptr::copy_nonoverlapping(d.as_ptr(), p, d.len());
+                let _ = GlobalUnlock(g);
+                SetClipboardData(f, Some(HANDLE(g.0))).ok().map(|_| ())
+            };
+            let ok = (|| {
+                EmptyClipboard().ok()?;
+                put(fmt, data)?;
+                for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
+                    let f = RegisterClipboardFormatW(name);
+                    if f != 0 { let _ = put(f, &[0, 0, 0, 0]); }
+                }
+                Some(())
+            })().is_some();
+            let _ = CloseClipboard();
+            ok
+        }
+    }
+
     pub fn write(fmt: u32, data: &[u8]) -> bool {
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
@@ -391,6 +419,14 @@ fn clip_write_image(img: &image::RgbaImage) -> bool {
 }
 #[cfg(not(windows))]
 fn clip_write_text(_: &str) -> bool { false }
+/// Copie un secret (mot de passe généré) sans qu'aucun historique de presse-papiers ne le garde.
+pub fn clip_write_secret(text: &str) -> bool {
+    #[cfg(windows)] {
+        let wide: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect();
+        win::write_secret(win::CF_UNICODETEXT, &wide)
+    }
+    #[cfg(not(windows))] { let _ = text; false }
+}
 #[cfg(not(windows))]
 fn clip_write_image(_: &image::RgbaImage) -> bool { false }
 

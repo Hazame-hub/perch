@@ -75,7 +75,7 @@ pub(crate) struct More {
 
 /// Ce qui démarre quand la tâche est choisie.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work }
+pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work, Log(u32) }
 
 impl More {
     /// Horloge des animations (secondes depuis le lancement).
@@ -510,6 +510,7 @@ impl App {
                 for (l, m) in &by { t += &format!("- {} : {}\n", l, dur(*m * 60)); }
                 if self.clips.copy(Paste::Text(t), false) { self.toast("Bilan copié", pal().ok, 1.5); }
             }
+            if pill(ui, "Activité", false, true).hover_tr("Anneaux du jour et 12 semaines").clicked() { self.view = View::Activity; }
             if pill(ui, "Revoir les saisies", false, true).hover_tr("Renommer, fusionner ou supprimer avant que le planner ne relève").clicked() { self.review_edit.clear(); self.view = View::Review; }
             if pill(ui, "Fermer", true, true).clicked() { self.view = View::Collapsed; }
         });
@@ -519,6 +520,25 @@ impl App {
     /// La tâche du moment (minuteur en marche, sinon la tâche choisie).
     fn eod_task(&self) -> Option<String> {
         self.focus.run.as_ref().map(|r| r.text.clone()).or_else(|| self.focus.current.clone()).filter(|t| !t.trim().is_empty())
+    }
+
+    /// Saisie rapide : `min` minutes finies maintenant, sur la tâche choisie (sinon on la demande d'abord).
+    /// Va dans la même file que les réponses à la question : l'extension la relève et l'envoie à Jira.
+    pub(crate) fn quick_log(&mut self, min: u32) {
+        let min = min.clamp(1, 600);
+        let Some(task) = self.focus.current.clone().filter(|t| !t.trim().is_empty()) else { self.ask_task(After::Log(min)); return };
+        let now = now_ms();
+        let a = now - min as i64 * 60_000;
+        match self.queue.push(a, now, &task) {
+            Ok(_) => {
+                self.logged(a, now, &task);
+                // la période de la question qui court est couverte : elle repart de maintenant
+                if !self.sched.asking && self.sched.since >= a { self.sched.since = now; }
+                self.last_pending = self.queue.pending().len();
+                self.island(Icon::Check, format!("{} · {}", dur(min as i64 * 60), short(&task, 34)), pal().ok);
+            }
+            Err(e) => self.toast(format!("Erreur : {e}"), pal().warn, 5.0),
+        }
     }
 
     /// Fin de journée : une règle pour enregistrer le reste (par défaut ce qui manque pour l'objectif) sur la tâche du moment.
@@ -578,7 +598,7 @@ impl App {
         });
         ui.add_space(8.0);
         ui.label(rt("Options").font(bold(12.5)).color(SUB));
-        let toggles: [(&str, fn(&mut Config) -> &mut bool); 17] = [
+        let toggles: [(&str, fn(&mut Config) -> &mut bool); 21] = [
             ("Carillon avec le réveil", |c| &mut c.alarm_sound),
             ("Musique en pause pendant les appels", |c| &mut c.pause_music_in_calls),
             ("Proposer le ticket vu dans la fenêtre active", |c| &mut c.detect_ticket),
@@ -596,6 +616,10 @@ impl App {
             ("Alertes Jira (statut, assigné)", |c| &mut c.jira_alerts),
             ("Pomodoro : ne pas déranger", |c| &mut c.pomo_dnd),
             ("… et celui de Windows", |c| &mut c.windows_dnd),
+            ("Notes aussi dans un fichier Markdown du jour", |c| &mut c.notes_md),
+            ("Serveurs CyberArk : pastille « joignable »", |c| &mut c.ssh_dots),
+            ("20-20-20 : reposer les yeux", |c| &mut c.eye_rest),
+            ("Courbe du débit pendant un gros transfert", |c| &mut c.net_spark),
         ];
         egui::Grid::new("reglages").num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
             for (i, (label, f)) in toggles.iter().enumerate() {
@@ -615,6 +639,23 @@ impl App {
             ui.add_space(12.0);
             if pill(ui, "Ne pas déranger de Windows…", false, true).clicked() { winx::open_quiet_settings(); }
             if pill(ui, "Guide de démarrage", false, true).clicked() { self.open_guide(); }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(rt("Son du Pomodoro").font(reg(13.0)).color(SUB));
+            for (k, l) in [("", "Aucun"), ("brown", "Bruit brun"), ("pink", "Pluie (bruit rose)")] {
+                if ui.selectable_label(self.cfg.focus_sound == k, rt(l).font(reg(13.0))).clicked() { self.cfg.focus_sound = k.to_string(); changed = true; }
+            }
+            if !self.cfg.focus_sound.is_empty() {
+                ui.label(rt("Volume").font(reg(12.5)).color(SUB));
+                if ui.add(egui::Slider::new(&mut self.cfg.focus_volume, 5..=100).show_value(false)).drag_stopped() { changed = true; }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(rt("Lien au début du Pomodoro").font(reg(13.0)).color(SUB));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.cfg.focus_url).hint_text(rt("https://… (radio lo-fi, playlist), vide = aucun").color(FAINT))
+                .font(reg(13.0)).desired_width(300.0));
+            if r.lost_focus() { changed = true; }
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -683,11 +724,12 @@ impl App {
             After::Timer(g) => { self.view = View::Collapsed; self.start_run(g); }
             After::Nothing => self.island(Icon::Target, format!("Tâche · {}", short(&t, 34)), pal().accent),
             After::Work => { self.view = View::Collapsed; self.set_working(true); }
+            After::Log(m) => { self.view = View::Timer; self.m.after = After::Nothing; self.quick_log(m); }
         }
         self.m.after = After::Nothing;
     }
     pub(crate) fn new_task_view(&mut self, ui: &mut egui::Ui) {
-        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question", After::Work => "le mode travail démarre juste après" };
+        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question", After::Work => "le mode travail démarre juste après", After::Log(_) => "le temps de la règle y sera saisi juste après" };
         self.header(ui, "Sur quoi vas-tu travailler ?", sub);
         ui.add_space(6.0);
         // propositions : ticket vu dans la fenêtre active, tâches prévues, puis tickets qui correspondent
@@ -734,7 +776,7 @@ impl App {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) { pick = Some(q.clone()); }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir", After::Work => "Commencer" };
+            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir", After::Work => "Commencer", After::Log(_) => "Saisir" };
             if pill(ui, go, true, !q.is_empty()).clicked() { pick = Some(q.clone()); }
             if pill(ui, "Annuler", false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.view = View::Peek; }
             ui.label(rt("Entrée = ligne choisie · Ctrl+Entrée = texte tel quel").font(reg(11.0)).color(FAINT));

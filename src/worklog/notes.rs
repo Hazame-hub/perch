@@ -157,3 +157,42 @@ impl ClipStore {
         if std::fs::write(&tmp, serde_json::to_string(&self.items).unwrap()).is_ok() { let _ = std::fs::rename(tmp, d.join("index.json")); }
     }
 }
+
+/// Dossier des notes du jour en Markdown : `Documents\Perch\notes` (ou `~/Documents/Perch/notes`).
+pub fn markdown_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    home.join("Documents").join("Perch").join("notes")
+}
+
+/// Ajoute `- HH:MM texte` au fichier `dir/AAAA-MM-JJ.md` (titre « # Notes du … » à la création). Renvoie le chemin.
+pub fn append_markdown(dir: &std::path::Path, at: i64, text: &str) -> std::io::Result<PathBuf> {
+    use chrono::TimeZone;
+    use std::io::Write;
+    let d = chrono::Local.timestamp_millis_opt(at).single().unwrap_or_else(chrono::Local::now);
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("{}.md", d.format("%Y-%m-%d")));
+    let new = !path.exists();
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    if new { writeln!(f, "# Notes du {}\n", d.format("%Y-%m-%d"))?; }
+    let mut lines = text.trim().lines();
+    writeln!(f, "- {} {}", d.format("%H:%M"), lines.next().unwrap_or(""))?;
+    for l in lines { writeln!(f, "  {l}")?; }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod md_tests {
+    #[test]
+    fn fichier_du_jour() {
+        let dir = std::env::temp_dir().join(format!("perch-md-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let at = chrono::Local::now().timestamp_millis();
+        let p = super::append_markdown(&dir, at, "première idée").unwrap();
+        super::append_markdown(&dir, at, "deux\nlignes").unwrap();
+        let s = std::fs::read_to_string(&p).unwrap();
+        assert!(s.starts_with("# Notes du "));
+        assert_eq!(s.matches("# Notes").count(), 1);
+        assert!(s.contains("première idée") && s.contains("\n  lignes\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
