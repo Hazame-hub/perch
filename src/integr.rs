@@ -93,7 +93,20 @@ impl App {
     /// Fin d'un appel : si une réunion le recouvre et qu'on connaît son ticket (clé dans le titre, ou apprise),
     /// le temps est saisi tout seul. Renvoie false s'il faut demander.
     pub(crate) fn call_autolog(&mut self, start: i64, end: i64) -> bool {
-        let Some(m) = self.plans.meetings_between(start, end).into_iter().next() else { return false };
+        // tâche liée à la main pendant l'appel : elle passe avant tout le reste
+        if let Some(t) = self.x.call_task.take() {
+            let m = self.meeting_for_call(start, end);
+            let key = t.split_whitespace().next().filter(|k| plan::is_key(k)).map(str::to_string);
+            let text = match (&key, &m) { (Some(k), Some(m)) => format!("{k} Réunion : {}", m.title), _ => t.clone() };
+            if let Ok(_) = self.queue.push(start, end, &text) {
+                self.logged(start, end, &text);
+                self.last_pending = self.queue.pending().len();
+                self.island(Icon::Headset, format!("{} · {} → {}", tr("Appel saisi"), dur((end - start) / 1000), short(&t, 28)), pal().ok);
+                self.x.call_meeting = None;
+                return true;
+            }
+        }
+        let Some(m) = self.meeting_for_call(start, end) else { return false };
         self.x.call_meeting = Some(m.title.clone());
         if !self.cfg.call_autolog { return false; }
         let projects: Vec<String> = self.plans.tickets().iter().filter_map(|t| t.key.rsplit_once('-').map(|(p, _)| p.to_string())).collect();
@@ -111,6 +124,20 @@ impl App {
             }
             Err(_) => false,
         }
+    }
+
+    /// « Lier une tâche » pendant un appel ou une réunion : le temps de l'appel ira à cette tâche, et si c'est
+    /// un ticket, la réunion de l'agenda est retenue pour ce ticket (les prochaines fois, c'est automatique).
+    pub(crate) fn link_call(&mut self, t: &str) {
+        self.x.call_task = Some(t.to_string());
+        let n = now_ms();
+        if let Some(m) = self.meeting_now(n).filter(|m| m.start - n <= 10 * 60_000)
+            && let Some(k) = t.split_whitespace().next().filter(|k| plan::is_key(k)) {
+            self.cfg.meeting_tickets.insert(m.title.to_lowercase(), k.to_string());
+            let _ = self.cfg.save(&data_dir().join("config.json"));
+        }
+        self.view = View::Peek;
+        self.island(Icon::Target, format!("{} · {}", tr("Appel lié"), short(t, 40)), pal().ok);
     }
 
     /// Réponse donnée après un appel de réunion : si elle commence par une clé, la réunion est liée à ce ticket.

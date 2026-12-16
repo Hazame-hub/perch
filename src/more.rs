@@ -75,7 +75,7 @@ pub(crate) struct More {
 
 /// Ce qui démarre quand la tâche est choisie.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work, Log(u32) }
+pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work, Log(u32), Call }
 
 impl More {
     /// Horloge des animations (secondes depuis le lancement).
@@ -581,6 +581,32 @@ impl App {
 
     fn settings_body(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
+        ui.label(rt("Question « sur quoi as-tu travaillé ? »").font(bold(12.5)).color(SUB));
+        // quand Perch demande « sur quoi as-tu travaillé ? »
+        ui.horizontal(|ui| {
+            ui.label(rt("Question toutes les").font(reg(13.0)).color(SUB));
+            for m in [15u32, 20, 30, 45, 60, 90, 120] {
+                let l = if m >= 60 { if m % 60 == 0 { format!("{} h", m / 60) } else { format!("{} h {:02}", m / 60, m % 60) } } else { format!("{m} min") };
+                if ui.selectable_label(self.cfg.interval_min == m, rt(l).font(reg(13.0))).clicked() { self.cfg.interval_min = m; changed = true; }
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(rt("Questions entre").font(reg(13.0)).color(SUB));
+            let hour = |ui: &mut egui::Ui, v: &mut u32, lo: u32, hi: u32| -> bool {
+                let mut ch = false;
+                if pill(ui, "−", false, *v > lo).clicked() { *v -= 1; ch = true; }
+                ui.label(rt(format!("{:02}:00", v)).font(bold(13.5)));
+                if pill(ui, "+", false, *v < hi).clicked() { *v += 1; ch = true; }
+                ch
+            };
+            let (mut a, mut b) = (self.cfg.day_start_h, self.cfg.day_end_h);
+            if hour(ui, &mut a, 0, b.saturating_sub(1)) { self.cfg.day_start_h = a; changed = true; }
+            ui.label(rt("et").font(reg(13.0)).color(SUB));
+            if hour(ui, &mut b, a + 1, 24) { self.cfg.day_end_h = b; changed = true; }
+            ui.label(rt("· hors de ces heures, rien n'est demandé").font(reg(11.5)).color(FAINT));
+        });
+        ui.add_space(8.0);
         ui.label(rt("Couleurs").font(bold(12.5)).color(SUB));
         ui.horizontal(|ui| {
             for (id, name, p) in PALETTES {
@@ -628,6 +654,7 @@ impl App {
                 if i % 2 == 1 { ui.end_row(); }
             }
         });
+        ui.add_space(8.0);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(rt("Pomodoro").font(reg(13.0)).color(SUB));
@@ -712,7 +739,7 @@ impl App {
     /// Ouvre « Sur quoi vas-tu travailler ? » ; `after` démarre ensuite (minuteur, Pomodoro).
     pub(crate) fn ask_task(&mut self, after: After) {
         self.m.after = after;
-        self.m.task_text = self.focus.current.clone().unwrap_or_default();
+        self.m.task_text = if after == After::Call { String::new() } else { self.focus.current.clone().unwrap_or_default() };
         self.m.task_sel = 0;
         self.view = View::NewTask;
         self.want_focus = true;
@@ -721,6 +748,7 @@ impl App {
     fn commit_task(&mut self, text: String) {
         let t = text.trim().to_string();
         if t.is_empty() { return; }
+        if self.m.after == After::Call { self.m.after = After::Nothing; self.link_call(&t); return; }
         self.focus.set_current(&t);
         match self.m.after {
             After::Pomodoro => { self.view = View::Collapsed; self.pomo_start(); }
@@ -728,12 +756,14 @@ impl App {
             After::Nothing => self.island(Icon::Target, format!("Tâche · {}", short(&t, 34)), pal().accent),
             After::Work => { self.view = View::Collapsed; self.set_working(true); }
             After::Log(m) => { self.view = View::Timer; self.m.after = After::Nothing; self.quick_log(m); }
+            After::Call => {}
         }
         self.m.after = After::Nothing;
     }
     pub(crate) fn new_task_view(&mut self, ui: &mut egui::Ui) {
-        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question", After::Work => "le mode travail démarre juste après", After::Log(_) => "le temps de la règle y sera saisi juste après" };
-        self.header(ui, "Sur quoi vas-tu travailler ?", sub);
+        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question", After::Work => "le mode travail démarre juste après", After::Log(_) => "le temps de la règle y sera saisi juste après", After::Call => "le temps de l'appel y sera saisi à la fin, tout seul" };
+        let title = if self.m.after == After::Call { "Pour quel ticket est cet appel ?" } else { "Sur quoi vas-tu travailler ?" };
+        self.header(ui, title, sub);
         ui.add_space(6.0);
         // propositions : ticket vu dans la fenêtre active, tâches prévues, puis tickets qui correspondent
         let mut rows: Vec<(String, String)> = Vec::new();
@@ -779,7 +809,7 @@ impl App {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) { pick = Some(q.clone()); }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir", After::Work => "Commencer", After::Log(_) => "Saisir" };
+            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir", After::Work => "Commencer", After::Log(_) => "Saisir", After::Call => "Lier" };
             if pill(ui, go, true, !q.is_empty()).clicked() { pick = Some(q.clone()); }
             if pill(ui, "Annuler", false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.view = View::Peek; }
             ui.label(rt("Entrée = ligne choisie · Ctrl+Entrée = texte tel quel").font(reg(11.0)).color(FAINT));

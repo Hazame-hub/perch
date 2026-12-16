@@ -302,8 +302,41 @@ impl App {
         if let Some(a) = close { self.pam_disconnect(Some(&a)); }
     }
 
+    /// Lanceur : bureaux à distance (RDP) de pamssh 0.8+ ; un clic ouvre le terminal de pamssh (MFA à chaque fois).
+    pub(crate) fn pam_rdp(&mut self, ui: &mut egui::Ui, hit: &dyn Fn(&str) -> bool) {
+        let Some(s) = self.pam.status() else { return };
+        let list: Vec<_> = s.rdp.iter().filter(|h| hit(&h.alias) || hit(&h.target)).take(40).cloned().collect();
+        if list.is_empty() { return; }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(rt("Bureaux à distance").font(bold(12.0)).color(SUB));
+            ui.label(rt("· MFA à chaque ouverture").font(reg(11.5)).color(FAINT));
+        });
+        let mut open = None;
+        for h in &list {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::click());
+            let p = ui.painter();
+            if resp.hovered() { p.rect_filled(r, 8.0, Color32::from_white_alpha(10)); }
+            icons::paint(p, Rect::from_center_size(egui::pos2(r.left() + 10.0, r.center().y), vec2(13.0, 13.0)), Icon::Mirror, SUB);
+            let g = p.layout_no_wrap(h.alias.clone(), bold(13.0), INK);
+            let gw = g.size().x;
+            p.galley(egui::pos2(r.left() + 24.0, r.center().y - g.size().y / 2.0), g, INK);
+            let kind = tr(if h.workstation { "poste Windows" } else { "serveur Windows" });
+            let sub = [kind, h.account.clone(), h.target.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            p.text(egui::pos2(r.left() + 36.0 + gw, r.center().y), egui::Align2::LEFT_CENTER, short(&sub, 50), egui::FontId::monospace(11.5), FAINT);
+            if resp.hovered() { p.text(egui::pos2(r.right() - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, tr("Ouvrir en RDP"), reg(12.0), SUB); }
+            if resp.clicked() { open = Some(h.alias.clone()); }
+        }
+        if let Some(a) = open && pam::alias_ok(&a) {
+            self.pam.act(vec!["open".into(), "--rdp".into(), a.clone()], format!("{} · {a} · {}", tr("Bureau à distance"), tr("MFA dans le terminal")));
+        }
+    }
+
     pub(crate) fn pam_hosts_h(&self) -> f32 {
-        self.pam.status().map(|s| { let k = s.hosts.len().min(40); if k == 0 { 0.0 } else { 26.0 + 28.0 * k as f32 } }).unwrap_or(0.0)
+        self.pam.status().map(|s| {
+            let k = s.hosts.len().min(40); let r = s.rdp.len().min(40);
+            (if k == 0 { 0.0 } else { 26.0 + 28.0 * k as f32 }) + (if r == 0 { 0.0 } else { 26.0 + 28.0 * r as f32 })
+        }).unwrap_or(0.0)
     }
 }
 

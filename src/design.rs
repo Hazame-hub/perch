@@ -710,7 +710,9 @@ impl App {
     /// Réunion qui approche (moins de 45 min) ou en cours, façon carte d'embarquement.
     pub(crate) fn live_meeting(&mut self, ui: &mut egui::Ui) {
         let n = now_ms();
-        let Some(m) = self.plans.next_meeting(n).filter(|m| m.start - n < 45 * 60_000 && m.end > n) else { return };
+        let Some(m) = self.meeting_now(n) else { return };
+        let others = self.meetings_now(n);
+        let mut pick = None;
         let started = m.start <= n;
         let joined = self.meeting_joined(&m);
         // rejointe : tout passe au vert (on y est), sinon rouge quand elle a commencé sans nous
@@ -750,6 +752,24 @@ impl App {
                     });
                 }
             });
+            // plusieurs réunions à la même heure : on choisit celle où l'on est (agenda, appel saisi, ticket)
+            if others.len() > 1 {
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    ui.label(rt("Je suis dans").font(reg(12.0)).color(SUB));
+                    for o in &others {
+                        let on = o.start == m.start && o.title == m.title;
+                        let r = pill(ui, &format!("{} {}", hm(o.start), short(&o.title, 22)), on, true)
+                            .hover_tr("Les appels et le temps de réunion iront à celle-ci");
+                        if r.clicked() && !on { pick = Some(o.clone()); }
+                    }
+                });
+            }
         });
+        if let Some(o) = pick {
+            self.choose_meeting(&o);
+            self.island(Icon::Headset, format!("{} · {}", tr("Réunion choisie"), short(&o.title, 40)), pal().ok);
+        }
     }
 }

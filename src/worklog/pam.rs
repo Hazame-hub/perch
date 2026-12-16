@@ -6,6 +6,10 @@ use chrono::DateTime;
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Host { pub alias: String, pub target: String, pub account: String }
 
+/// Poste ou serveur Windows ouvert en bureau à distance (pamssh 0.8+, `pamssh open --rdp <alias>`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Rdp { pub alias: String, pub target: String, pub account: String, pub workstation: bool }
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Session { pub pid: u32, pub alias: String }
 
@@ -19,6 +23,8 @@ pub struct Status {
     /// fin de validité de la clé (ms epoch)
     pub expires: Option<i64>,
     pub hosts: Vec<Host>,
+    /// bureaux à distance (vide avant pamssh 0.8)
+    pub rdp: Vec<Rdp>,
     pub sessions: Vec<Session>,
 }
 
@@ -38,6 +44,10 @@ pub fn parse_status(body: &str) -> Option<Status> {
         .map(|h| Host { alias: s(h, "alias"), target: s(h, "target"), account: s(h, "account") })
         .filter(|h| alias_ok(&h.alias)).collect()).unwrap_or_default();
     hosts.sort_by(|a, b| a.alias.cmp(&b.alias));
+    let mut rdp: Vec<Rdp> = v.get("rdp_hosts").and_then(|h| h.as_array()).map(|a| a.iter()
+        .map(|h| Rdp { alias: s(h, "alias"), target: s(h, "target"), account: s(h, "account"), workstation: h.get("workstation").and_then(|w| w.as_bool()).unwrap_or(false) })
+        .filter(|h| alias_ok(&h.alias)).collect()).unwrap_or_default();
+    rdp.sort_by(|a, b| a.alias.cmp(&b.alias));
     let sessions = v.get("sessions").and_then(|h| h.as_array()).map(|a| a.iter()
         .map(|x| Session { pid: x.get("pid").and_then(|p| p.as_u64()).unwrap_or(0) as u32, alias: s(x, "alias") }).collect()).unwrap_or_default();
     Some(Status {
@@ -47,6 +57,7 @@ pub fn parse_status(body: &str) -> Option<Status> {
         valid: flag("valid"),
         expires: key.get("expires_at").and_then(|x| x.as_str()).and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis()),
         hosts,
+        rdp,
         sessions,
     })
 }
@@ -76,7 +87,10 @@ mod tests {
         let none = parse_status(r#"{"version":1,"agent":"unreachable","key":{"loaded":false,"valid":false},"hosts":[],"sessions":[]}"#).unwrap();
         assert!(!none.agent && !none.valid && none.expires.is_none() && !none.own_agent);
         let own = parse_status(r#"{"version":1,"agent":"unreachable","agent_kind":"pamssh","key":{"loaded":false,"valid":false},"hosts":[],"sessions":[]}"#).unwrap();
-        assert!(own.own_agent && !own.agent);
+        assert!(own.own_agent && !own.agent && own.rdp.is_empty());
+        let r = parse_status(r#"{"version":1,"agent":"running","key":{},"hosts":[],"sessions":[],
+          "rdp_hosts":[{"alias":"pc42","target":"pc42.example.test","account":"","address":"example.test","connector":"PSM-RDP","workstation":true},{"alias":"bad one","target":"x"}]}"#).unwrap();
+        assert_eq!(r.rdp, vec![Rdp { alias: "pc42".into(), target: "pc42.example.test".into(), account: String::new(), workstation: true }]);
         assert!(parse_status("{}").is_none());
         assert!(parse_status("Traceback …").is_none());
     }
