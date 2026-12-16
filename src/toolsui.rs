@@ -58,7 +58,7 @@ impl Tools {
 }
 
 /// Ce que la recherche du lanceur demande.
-enum Q { Ip(ipcalc::Calc), Hint(Icon, &'static str, &'static str), Ping(String), Port(String, u16), Uuid, Pwd, Decode(Option<String>, bool), Net, Picker }
+enum Q { Ip(ipcalc::Calc), Hint(Icon, &'static str, &'static str), Ping(String), Port(String, u16), Uuid, Pwd, Decode(Option<String>, bool), Net, Picker, Zones }
 
 fn parse_q(q: &str, clip: impl FnOnce() -> Option<String>) -> Option<Q> {
     let t = q.trim();
@@ -82,6 +82,7 @@ fn parse_q(q: &str, clip: impl FnOnce() -> Option<String>) -> Option<Q> {
             if rest_raw.is_empty() { Q::Decode(clip(), true) } else { Q::Decode(Some(rest_raw), false) },
         "net" | "réseau" | "reseau" | "wifi" | "wi-fi" | "vpn" | "myip" => Q::Net,
         "pipette" | "color" | "colour" | "couleur" | "picker" => Q::Picker,
+        "heure" | "heures" | "tz" | "fuseau" | "fuseaux" | "zones" | "time" | "world" => Q::Zones,
         _ => {
             if let Some(c) = ipcalc::parse(t) { Q::Ip(c) }
             else if tools::decode(t, now_ms()).is_some() { Q::Decode(Some(t.to_string()), false) }
@@ -90,9 +91,10 @@ fn parse_q(q: &str, clip: impl FnOnce() -> Option<String>) -> Option<Q> {
     })
 }
 
-const CHIPS: [(Icon, &str, &str); 8] = [
+const CHIPS: [(Icon, &str, &str); 9] = [
     (Icon::Globe, "IP", "ip "), (Icon::Bolt, "Ping", "ping "), (Icon::Lock, "Port", "port "), (Icon::Key, "Mot de passe", "mdp"),
     (Icon::Plus, "UUID", "uuid"), (Icon::Clip, "Décoder", "decode"), (Icon::Wifi, "Réseau", "réseau"), (Icon::Drop, "Pipette", "pipette"),
+    (Icon::Clock, "Fuseaux", "fuseaux"),
 ];
 
 fn hex(c: [u8; 3]) -> String { format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]) }
@@ -289,6 +291,7 @@ impl App {
                 }
                 Q::Net => { self.net_card(ui, &ctx); }
                 Q::Picker => { self.picker_card(ui); }
+                Q::Zones => { took = self.zones_card(ui, enter); }
             }
             });
         });

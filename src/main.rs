@@ -16,8 +16,9 @@ mod coderui;
 mod pamui;
 mod integr;
 mod toolsui;
+mod compsui;
 
-use chrono::{Local, TimeZone, Timelike};
+use chrono::{Datelike, Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
 use perch::worklog::{config::{data_dir, Config}, focus::Focus, notes::{Clip, ClipData, ClipFilter, Notes}, plan::{Meeting, Plans, Task, Ticket}, queue::Queue, schedule::*, server};
 use std::sync::Arc;
@@ -96,7 +97,7 @@ fn fonts(ctx: &egui::Context) {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum View { Guide, Review, Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder, Timer, PomoEnd }
+enum View { Guide, Review, Collapsed, Peek, Ask, Tasks, Meeting, Notes, Clips, Agenda, Shelf, Launcher, Mirror, Settings, Remind, Summary, NewTask, Reminder, Timer, PomoEnd, Activity, Breathe }
 
 /// Message dans l'encoche repliée. Avec une icône, c'est une « action » façon île dynamique : l'encoche se
 /// rétracte en pastille, un badge rond surgit avec un rebond, puis le texte glisse à côté.
@@ -470,6 +471,8 @@ impl App {
             View::Reminder => vec2(470.0, 104.0),
             View::Timer => vec2(560.0, self.measured(View::Timer, 240.0)),
             View::PomoEnd => vec2(500.0, 104.0),
+            View::Activity => vec2(540.0, self.measured(View::Activity, 360.0)),
+            View::Breathe => vec2(520.0, self.measured(View::Breathe, 240.0)),
             View::Guide => vec2(560.0, 160.0),
             View::Review => vec2(640.0, self.review_h()),
             View::Collapsed if self.hud().is_some() => vec2(300.0, 36.0),
@@ -482,7 +485,7 @@ impl App {
                     let w = ctx.fonts_mut(|f| f.layout_no_wrap(t.text.clone(), reg(13.5), INK).size().x);
                     vec2((w + 70.0).clamp(220.0, 620.0), 38.0)
                 }
-                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.in_call() || !self.x.progress.active().is_empty() || self.dnd_on() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
+                None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.running_pipe().is_some() || self.net_busy().is_some() || self.in_call() || !self.x.progress.active().is_empty() || self.dnd_on() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
                 None => vec2(if media { 250.0 } else { 220.0 }, 34.0),
             },
         }
@@ -715,7 +718,7 @@ impl eframe::App for App {
                 else { ctx.request_repaint_after(Duration::from_millis(50)); }
             }
             let dragging = ctx.input(|i| !i.raw.hovered_files.is_empty());
-            if (matches!(self.view, View::Peek | View::Timer | View::Agenda | View::Mirror | View::Settings) || (self.view == View::Summary && self.entered)
+            if (matches!(self.view, View::Peek | View::Timer | View::Agenda | View::Mirror | View::Settings | View::Activity) || (self.view == View::Summary && self.entered)
                 || (self.view == View::Remind && self.m.remind_text.is_empty()) || (self.view == View::Shelf && !dragging) || (self.view == View::Launcher && self.x.launch_q.is_empty())
                 || (self.view == View::Clips && !self.clips.has_target() && self.clip_q.is_empty())) && !self.x.hidden
                 && (self.entered || self.shown.1.elapsed() > Duration::from_millis(2500)) {
@@ -747,7 +750,7 @@ impl eframe::App for App {
         let mut child = root.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_opacity(settle * settle);
         child.set_clip_rect(shape);
-        let measure = matches!(self.view, View::Peek | View::Timer);
+        let measure = matches!(self.view, View::Peek | View::Timer | View::Activity | View::Breathe);
         if settle > 0.05 || measure {
             let top = child.cursor().top();
             if design::is_tab(self.view) { self.tab_strip(&mut child); }
@@ -772,6 +775,8 @@ impl eframe::App for App {
                 View::Reminder => self.reminder_view(&mut child),
                 View::Guide => self.guide_view(&mut child),
                 View::Review => self.review_view(&mut child),
+                View::Activity => self.activity_view(&mut child),
+                View::Breathe => self.breathe_view(&mut child),
             }
             if measure { self.m.measured = Some((self.view, child.min_rect().bottom() - top)); }
         }
@@ -902,6 +907,8 @@ impl App {
             return;
         }
         if self.download_collapsed(ui) { return; }
+        if self.pipe_collapsed(ui) { return; }
+        if self.net_collapsed(ui) { return; }
         // ne pas déranger : la lune violette des modes de concentration
         if self.dnd_on() && self.music().is_none_or(|m| !m.playing) {
             let until = self.m.dnd_until;

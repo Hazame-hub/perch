@@ -510,6 +510,7 @@ impl App {
                 for (l, m) in &by { t += &format!("- {} : {}\n", l, dur(*m * 60)); }
                 if self.clips.copy(Paste::Text(t), false) { self.toast("Bilan copié", pal().ok, 1.5); }
             }
+            if pill(ui, "Activité", false, true).hover_tr("Anneaux du jour et 12 semaines").clicked() { self.view = View::Activity; }
             if pill(ui, "Revoir les saisies", false, true).hover_tr("Renommer, fusionner ou supprimer avant que le planner ne relève").clicked() { self.review_edit.clear(); self.view = View::Review; }
             if pill(ui, "Fermer", true, true).clicked() { self.view = View::Collapsed; }
         });
@@ -597,7 +598,7 @@ impl App {
         });
         ui.add_space(8.0);
         ui.label(rt("Options").font(bold(12.5)).color(SUB));
-        let toggles: [(&str, fn(&mut Config) -> &mut bool); 19] = [
+        let toggles: [(&str, fn(&mut Config) -> &mut bool); 21] = [
             ("Carillon avec le réveil", |c| &mut c.alarm_sound),
             ("Musique en pause pendant les appels", |c| &mut c.pause_music_in_calls),
             ("Proposer le ticket vu dans la fenêtre active", |c| &mut c.detect_ticket),
@@ -617,6 +618,8 @@ impl App {
             ("… et celui de Windows", |c| &mut c.windows_dnd),
             ("Notes aussi dans un fichier Markdown du jour", |c| &mut c.notes_md),
             ("Serveurs CyberArk : pastille « joignable »", |c| &mut c.ssh_dots),
+            ("20-20-20 : reposer les yeux", |c| &mut c.eye_rest),
+            ("Courbe du débit pendant un gros transfert", |c| &mut c.net_spark),
         ];
         egui::Grid::new("reglages").num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
             for (i, (label, f)) in toggles.iter().enumerate() {

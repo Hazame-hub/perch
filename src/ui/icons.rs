@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon { Alarm, Play, Pause, Next, Prev, Edit, List, Break, Check, Circle, Stop, Calendar, Target, Note, Clip, Back, Close,
     Volume, Mute, Sun, Mic, MicOff, Cam, File, Terminal, Mirror, Download, Bell, Headset,
-    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset, Stretch, Moon, Globe, Key, Drop, Wifi, Wave }
+    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset, Stretch, Moon, Globe, Key, Drop, Wifi, Wave, Eye, Rings, Breath, Flag, Clock }
 
 fn tri(p: &egui::Painter, a: Pos2, b: Pos2, c: Pos2, col: Color32) {
     p.add(Shape::convex_polygon(vec![a, b, c], col, Stroke::NONE));
@@ -170,6 +170,37 @@ pub fn paint(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.line_segment([c - vec2(0.0, 0.36 * s), c + vec2(0.0, 0.36 * s)], k);
         }
         Icon::Stretch => super::anim::stretch(p, r, 1.4, col),
+        Icon::Eye => {
+            let st = Stroke::new(0.07 * s, col);
+            let top: Vec<Pos2> = (0..=16).map(|i| { let t = i as f32 / 16.0; let x = -0.42 + 0.84 * t; c + vec2(x * s, -0.30 * s * (1.0 - (2.0 * t - 1.0).powi(2))) }).collect();
+            let bot: Vec<Pos2> = (0..=16).map(|i| { let t = i as f32 / 16.0; let x = -0.42 + 0.84 * t; c + vec2(x * s, 0.30 * s * (1.0 - (2.0 * t - 1.0).powi(2))) }).collect();
+            p.add(Shape::line(top, st));
+            p.add(Shape::line(bot, st));
+            p.circle_filled(c, 0.13 * s, col);
+        }
+        Icon::Rings => {
+            for (k, r) in [0.42f32, 0.29, 0.16].iter().enumerate() {
+                let pts: Vec<Pos2> = (0..=24).map(|i| { let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (0.78 - 0.12 * k as f32) * i as f32 / 24.0; c + vec2(a.cos(), a.sin()) * *r * s }).collect();
+                p.add(Shape::line(pts, Stroke::new(0.09 * s, col)));
+            }
+        }
+        Icon::Breath => {
+            // fleur de la respiration : six pétales ronds
+            for k in 0..6 {
+                let a = std::f32::consts::TAU * k as f32 / 6.0;
+                p.circle_stroke(c + vec2(a.cos(), a.sin()) * 0.17 * s, 0.17 * s, Stroke::new(0.06 * s, col));
+            }
+        }
+        Icon::Flag => {
+            p.line_segment([c + vec2(-0.26 * s, -0.40 * s), c + vec2(-0.26 * s, 0.42 * s)], Stroke::new(0.08 * s, col));
+            p.add(Shape::convex_polygon(vec![c + vec2(-0.26 * s, -0.38 * s), c + vec2(0.34 * s, -0.22 * s), c + vec2(-0.26 * s, -0.04 * s)], col, Stroke::NONE));
+        }
+        Icon::Clock => {
+            let st = Stroke::new(0.08 * s, col);
+            p.circle_stroke(c, 0.38 * s, st);
+            p.line_segment([c, c + vec2(0.0, -0.24 * s)], st);
+            p.line_segment([c, c + vec2(0.17 * s, 0.08 * s)], st);
+        }
         Icon::Globe => {
             let st = Stroke::new(0.07 * s, col);
             p.circle_stroke(c, 0.38 * s, st);

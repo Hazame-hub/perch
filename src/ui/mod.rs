@@ -7,6 +7,7 @@ pub mod icons;
 pub mod lang;
 pub mod anim;
 pub mod net;
+pub mod netrate;
 pub mod notifs;
 pub mod privacy;
 pub mod spring;

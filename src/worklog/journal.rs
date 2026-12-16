@@ -1,5 +1,5 @@
 //! Journal local de ce qui a été saisi (même après relève par le planner), pour le bilan du jour.
-//! `journal.jsonl` : une ligne par saisie ; on garde 14 jours.
+//! `journal.jsonl` : une ligne par saisie ; on garde 100 jours (carte de chaleur).
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ pub struct Journal { path: Option<PathBuf>, pub items: Vec<Logged> }
 
 impl Journal {
     pub fn open(path: PathBuf, now: i64) -> Journal {
-        let keep = now - 14 * 86_400_000;
+        let keep = now - 100 * 86_400_000;
         let items: Vec<Logged> = std::fs::read_to_string(&path).unwrap_or_default().lines()
             .filter_map(|l| serde_json::from_str::<Logged>(l).ok()).filter(|e| e.end >= keep).collect();
         let j = Journal { path: Some(path), items };

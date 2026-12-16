@@ -1,5 +1,6 @@
 //! « Commande terminée » : un petit serveur à part (127.0.0.1:47822 par défaut) qui n'accepte QUE
 //!   POST /notify  ← {"cmd":"cargo build","code":0,"secs":95,"host":"devbox"}
+//!   POST /pipeline ← {"name":"deploy","status":"running","stages":[{"name":"build","status":"success"}],"url"?,"id"?}
 //! Prévu pour être transféré vers une machine distante (RemoteForward de SSH) sans exposer la relève du
 //! planner (port 47821). Même garde que le serveur principal : hôte local + en-tête X-WLP: 1 (une page web
 //! ne peut donc pas l'appeler). Texte tronqué, au plus 10 alertes par minute.
@@ -42,7 +43,7 @@ pub fn parse(body: &[u8]) -> Option<Notice> {
 }
 
 #[derive(Clone, Default)]
-pub struct Notices { inner: Arc<Mutex<(VecDeque<Notice>, VecDeque<Instant>)>> }
+pub struct Notices { inner: Arc<Mutex<(VecDeque<Notice>, VecDeque<Instant>)>>, pipes: Arc<Mutex<VecDeque<super::comps::Pipeline>>> }
 
 impl Notices {
     /// Ajoute si la limite (10 par minute) le permet.
@@ -56,6 +57,9 @@ impl Notices {
         true
     }
     pub fn pop(&self) -> Option<Notice> { self.inner.lock().unwrap().0.pop_front() }
+    /// Mise à jour de pipeline (pas de limite : un script en envoie une par étape ; 50 en attente au plus).
+    pub fn push_pipe(&self, p: super::comps::Pipeline) { let mut q = self.pipes.lock().unwrap(); if q.len() < 50 { q.push_back(p); } }
+    pub fn pop_pipe(&self) -> Option<super::comps::Pipeline> { self.pipes.lock().unwrap().pop_front() }
 }
 
 fn host_ok(h: Option<&str>) -> bool {
@@ -98,11 +102,17 @@ fn handle(s: TcpStream, n: &Notices) -> bool {
             match k.trim().to_ascii_lowercase().as_str() { "host" => host = Some(v), "x-wlp" => xwlp = Some(v), "origin" => origin = Some(v), "content-length" => len = v.parse().unwrap_or(0), _ => {} }
         }
     }
-    if method != "POST" || path != "/notify" { reply(&s, 404, json!({"error": "not found"})); return false; }
+    if method != "POST" || (path != "/notify" && path != "/pipeline") { reply(&s, 404, json!({"error": "not found"})); return false; }
     // pas d'Origin (curl) : une page web en envoie toujours une, et X-WLP lui impose un pré-vol jamais accepté
     if !host_ok(host.as_deref()) || xwlp.as_deref() != Some("1") || origin.is_some() { reply(&s, 403, json!({"error": "refused"})); return false; }
     let mut body = vec![0; len.min(4096)];
     if r.read_exact(&mut body).is_err() { return false; }
+    if path == "/pipeline" {
+        return match super::comps::parse_pipeline(&body) {
+            Some(p) => { n.push_pipe(p); reply(&s, 200, json!({"ok": true})); true }
+            None => { reply(&s, 400, json!({"error": "bad body"})); false }
+        };
+    }
     match parse(&body).map(|x| n.push(x)) {
         Some(true) => { reply(&s, 200, json!({"ok": true})); true }
         Some(false) => { reply(&s, 403, json!({"error": "rate"})); false }

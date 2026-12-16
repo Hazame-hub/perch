@@ -24,7 +24,7 @@ pub(crate) enum PomoEnd { Work { n: u32, break_min: u32, long: bool }, Break }
 
 /// Petite activité affichée à droite de l'encoche repliée, à côté de l'activité principale.
 #[derive(Clone, PartialEq)]
-pub(crate) enum Act { Call, Timer, Meeting, Download, Music }
+pub(crate) enum Act { Call, Timer, Meeting, Download, Music, Pipe, Net }
 
 /// Carte : fond un peu plus clair que l'encoche, liseré fin, coins de 16.
 pub(crate) fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -191,6 +191,7 @@ impl App {
         self.update_row(ui);
         self.live_meeting(ui);
         self.confluence_row(ui);
+        if !self.x.comps.pipes.is_empty() { card(ui, |ui| self.pipes_card(ui)); }
         card(ui, |ui| {
             // une seule commande : Commencer (choix de la tâche) / Arrêter ; le minuteur n'apparaît ici que s'il tourne
             if self.focus.run.is_some() || self.m.pomo.is_some() { self.focus_block(ui); ui.add_space(4.0); }
@@ -220,8 +221,8 @@ impl App {
             }) });
             if (need - h).abs() > 0.5 { ui.data_mut(|d| d.insert_temp(hid, need)); ui.ctx().request_repaint(); }
         });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             let notes = self.notes.list().len();
             if tool_chip(ui, Icon::Note, &if notes > 0 { format!("Notes · {notes}") } else { "Notes".into() }).clicked() { self.view = View::Notes; self.want_focus = true; }
             let rn = self.m.reminders.items.len();
@@ -229,6 +230,11 @@ impl App {
             let dnd = self.dnd_on();
             if tool_chip(ui, Icon::Moon, &if dnd { format!("Silence · {}", hm(self.m.dnd_until)) } else { "Silence".into() }).hover_tr("Ne pas déranger").clicked() { self.m.remind_mode = 1; self.view = View::Remind; }
             if tool_chip(ui, Icon::Chart, "Bilan").clicked() { self.view = View::Summary; }
+            if tool_chip(ui, Icon::Rings, "Activité").clicked() { self.view = View::Activity; }
+            let offer = self.x.comps.offer_breathe;
+            let b = tool_chip(ui, Icon::Breath, "Respirer").hover_tr("Une minute de respiration carrée");
+            if offer { ui.painter().rect_stroke(b.rect, 15.0, Stroke::new(1.5, ui::anim::STAND), egui::StrokeKind::Inside); }
+            if b.clicked() { self.open_breathe(); }
             if tool_chip(ui, Icon::Mirror, "Miroir").clicked() { self.view = View::Mirror; }
             if tool_chip(ui, Icon::Gear, "").clicked() { self.view = View::Settings; self.m.vpn_edit = self.cfg.vpn_check.clone(); }
         });
@@ -399,6 +405,9 @@ impl App {
             } else {
                 if tint_pill(ui, if paused { "Reprendre" } else { "Pause" }, Some(if paused { Icon::Play } else { Icon::Pause }), peach, true).clicked() { act = Some(if paused { 2 } else { 1 }); }
                 if tint_pill(ui, "Arrêter", Some(Icon::Stop), pal().over, true).hover_tr("Arrêter et enregistrer").clicked() { act = Some(0); }
+                // chrono libre : les tours
+                if self.m.pomo.is_none() && self.focus.run.as_ref().is_some_and(|r| r.goal_min.is_none()) && !paused
+                    && tint_pill(ui, "Tour", Some(Icon::Flag), SUB, true).hover_tr("Marquer un tour").clicked() { act = Some(6); }
                 if (self.m.pomo.is_some() || self.focus.run.as_ref().is_some_and(|r| r.goal_min.is_some())) && !paused
                     && tint_pill(ui, "5 min", Some(Icon::Plus), SUB, true).hover_tr("+5 min").clicked() { act = Some(3); }
                 if self.m.pomo.is_some() {
@@ -427,8 +436,10 @@ impl App {
             }
             Some(4) => self.timer_reset(),
             Some(5) => self.quick_log(value.round().max(1.0) as u32),
+            Some(6) => self.add_lap(),
             _ => {}
         }
+        self.laps_list(ui);
         ui.add_space(10.0);
         // aujourd'hui : temps saisi et objectif
         let (_, total) = self.today_summary();
@@ -523,6 +534,8 @@ impl App {
         if self.focus.run.is_some() || self.m.pomo.is_some() { v.push(Act::Timer); }
         if self.soon().is_some() { v.push(Act::Meeting); }
         if !self.x.progress.active().is_empty() { v.push(Act::Download); }
+        if self.running_pipe().is_some() { v.push(Act::Pipe); }
+        if self.net_busy().is_some() { v.push(Act::Net); }
         if self.music().is_some_and(|m| m.playing) { v.push(Act::Music); }
         v
     }
@@ -569,6 +582,19 @@ impl App {
                     icons::paint(p, ic, Icon::Download, pal().accent);
                     let d = self.x.progress.active().into_iter().next();
                     (d.and_then(|d| perch::worklog::progress::frac(&d)).map(|f| format!("{:.0} %", f * 100.0)).unwrap_or_else(|| "…".into()), pal().accent)
+                }
+                Act::Pipe => {
+                    let pipe = self.running_pipe().cloned();
+                    icons::paint(p, ic, Icon::Rings, pal().accent);
+                    (pipe.map(|x| { let (d, n) = x.done(); format!("{d}/{n}") }).unwrap_or_default(), pal().accent)
+                }
+                Act::Net => {
+                    let (down, bps) = self.net_busy().unwrap_or((true, 0.0));
+                    let col = if down { pal().accent } else { pal().ok };
+                    let s = self.x.comps.net.samples();
+                    let vals: Vec<f64> = s.iter().rev().take(20).rev().map(|x| if down { x.0 } else { x.1 }).collect();
+                    App::sparkline(p, Rect::from_min_max(pos2(r.left() + 10.0, r.center().y - 7.0), pos2(r.left() + 30.0, r.center().y + 7.0)), &vals, col);
+                    (perch::worklog::comps::rate(bps).replace(" Mo/s", "M").replace(" Ko/s", "k"), col)
                 }
                 Act::Music => {
                     let mc = self.music_color(pal().pink);

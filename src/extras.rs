@@ -52,6 +52,7 @@ pub(crate) struct Extras {
     kick: Option<(Instant, u32)>,
     demo: Option<String>,
     pub tools: crate::toolsui::Tools,
+    pub comps: crate::compsui::Comps,
 }
 
 impl Extras {
@@ -92,6 +93,7 @@ impl Extras {
             kick: None,
             demo: std::env::var("PERCH_DEMO").ok(),
             tools: Default::default(),
+            comps: crate::compsui::Comps::new(ctx),
         }
     }
 }
@@ -156,8 +158,25 @@ impl App {
         }
         if !self.x.progress.active().is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
         // démos des captures : PERCH_DEMO=lanceur:<recherche> ou minuteur (la vue reste ouverte)
-        if let Some(d) = self.x.demo.as_deref() && (d.starts_with("lanceur") || d == "minuteur") {
-            if d == "minuteur" {
+        if let Some(d) = self.x.demo.clone() && (d.starts_with("lanceur") || d == "minuteur" || d == "chrono" || d == "activite" || d == "respirer") {
+            let d = d.as_str();
+            if d == "activite" {
+                if self.x.comps.day.focus_ms == 0 {
+                    self.x.comps.day.focus_ms = 95 * 60_000; self.x.comps.day.breaks = 4;
+                    let day = 86_400_000i64; let now = now_ms();
+                    for k in 1..80i64 { let wd = (Local::now() - chrono::Duration::days(k)).weekday().num_days_from_monday(); if wd >= 5 { continue; } let len = 60 + (k * 37 % 7) * 55; self.m.journal.items.push(perch::worklog::journal::Logged { start: now - k * day, end: now - k * day + len * 60_000, text: "ABC-1".into() }); }
+                    self.m.journal.items.push(perch::worklog::journal::Logged { start: now - 330 * 60_000, end: now - 10 * 60_000, text: "ABC-1".into() });
+                    self.x.comps.bursts[2] = Some(Instant::now());
+                }
+                self.view = View::Activity; self.entered = false; self.left_at = None;
+                return;
+            }
+            if d == "respirer" { if self.view != View::Breathe { self.open_breathe(); } self.entered = false; self.left_at = None; return; }
+            if d == "chrono" && self.focus.run.is_none() {
+                self.focus.set_current("ABC-123 Écran de connexion"); self.m.timer_mode = 2; self.start_run(None);
+                for (k, t) in [(1, 252_000i64), (2, 498_000), (3, 790_000), (4, 1_020_000)] { let _ = k; self.x.comps.laps.push((t, Instant::now() - Duration::from_secs(5))); }
+            }
+            if d == "minuteur" || d == "chrono" {
                 if self.focus.current.is_none() { self.focus.set_current("ABC-123 Écran de connexion"); self.m.timer_mode = 1; self.m.timer_min = 40; }
                 self.view = View::Timer;
             } else {
@@ -170,7 +189,7 @@ impl App {
             else if d == "objectif" { self.m.confetti = Some(Instant::now()); self.badge(Icon::Check, "Objectif du jour atteint · 7h30", pal().ok, 60.0); }
             else if d == "silence" { self.m.dnd_until = now_ms() + 3_600_000; }
             else if d == "cafe" { self.sched.paused_until = now_ms() + 3_600_000; }
-            else if d == "timer" { self.focus.set_current("ABC-123 Écran de connexion"); self.start_run(Some(25)); } else { self.demo_alert(d == "reunion"); }
+            else if d == "timer" { self.focus.set_current("ABC-123 Écran de connexion"); self.start_run(Some(25)); } else if d != "pipeline" && d != "reseau" { self.demo_alert(d == "reunion"); }
         }
         self.weather_refresh();
         self.lyrics_refresh();

@@ -486,6 +486,25 @@ const DICT: &[(&str, &str)] = &[
     ("Ouvrir le fichier du jour ›", "Open today's file ›"),
     ("Le fichier du jour sera créé à la première note", "Today's file is created with the first note"),
     ("Dossier", "Folder"),
+    // composants v0.13
+    ("aujourd'hui et les 12 dernières semaines", "today and the last 12 weeks"),
+    ("Activité", "Activity"), ("Saisi", "Logged"), ("Concentration", "Focus"), ("Pauses", "Breaks"),
+    ("Anneau fermé", "Ring closed"), ("rien de saisi", "nothing logged"),
+    ("lun.", "Mon"), ("mer.", "Wed"), ("ven.", "Fri"),
+    ("janv.", "Jan"), ("févr.", "Feb"), ("mars", "Mar"), ("avr.", "Apr"), ("juin", "Jun"), ("juil.", "Jul"), ("août", "Aug"), ("sept.", "Sep"), ("oct.", "Oct"), ("nov.", "Nov"), ("déc.", "Dec"),
+    ("20-20-20 · regarde à 6 mètres pendant 20 s", "20-20-20 · look 6 meters away for 20 s"),
+    ("Longue réunion finie · une minute pour respirer ?", "Long meeting over · a minute to breathe?"),
+    ("Respiration faite · une pause de plus", "Breathing done · one more break"),
+    ("Respiration carrée", "Box breathing"), ("Inspire", "Breathe in"), ("Expire", "Breathe out"), ("Retiens", "Hold"),
+    ("Respirer", "Breathe"), ("Une minute de respiration carrée", "One minute of box breathing"),
+    ("Fuseaux horaires", "Time zones"), ("Fuseaux", "Time zones"), ("maintenant · fais glisser la règle", "now · drag the ruler"), ("Maintenant", "Now"), ("Ici", "Here"),
+    ("● heures de bureau  ● matin / soir  ● nuit · villes dans config.json (« zones »)", "● office hours  ● morning / evening  ● night · cities in config.json (\"zones\")"),
+    ("Londres", "London"),
+    ("Tour", "Lap"), ("Marquer un tour", "Mark a lap"),
+    ("réussi", "passed"), ("échoué", "failed"), ("annulé", "canceled"),
+    ("Anneaux du jour et 12 semaines", "Today's rings and 12 weeks"),
+    ("20-20-20 : reposer les yeux", "20-20-20: rest your eyes"),
+    ("Courbe du débit pendant un gros transfert", "Speed graph during big transfers"),
 ];
 
 fn sorted() -> &'static Vec<(&'static str, &'static str)> {
