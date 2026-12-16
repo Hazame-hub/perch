@@ -94,6 +94,16 @@ Une longue commande (build, tests…) finie depuis plus de 30 s s'affiche dans l
 
 Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (désactivable : `update_check`). L'accueil propose alors « Mettre à jour » : Perch télécharge `perch.exe`, vérifie son SHA-256 avec `perch.exe.sha256`, remplace l'exécutable et redémarre. Rien n'est installé sans clic, ni pendant un minuteur.
 
+## Nouveautés v0.16 (clavier d'abord, annuler, agenda, calme)
+
+- **Barre de commandes** : `Ctrl+Alt+K` ouvre Perch, tape puis Entrée. `30 ABC-123 revue` (saisir 30 min), `timer 25`, `pomo`, `note …`, `ssh <serveur>`, `hier` / `demain` / `agenda -3`, `réglages`, `santé`, `calme`, `annuler`, `start ABC-123`, `stop`.
+- **Annuler partout** (2 min) : saisie rapide, note supprimée, lien d'appel, fichier de l'étagère, choix de réunion, saisie supprimée dans l'agenda. `Ctrl+Z` ou la ligne « Annuler » de l'accueil. Une saisie déjà relevée par le planner se corrige dans le planner.
+- **Agenda des autres jours** : ‹ › ou ←/→, réunions du jour avec « Saisir », temps saisi ce jour-là, « + Ajouter du temps ce jour » (`09:00 10:30 ABC-123 revue`).
+- **Mode calme** : moins d'images par seconde, pas d'animations décoratives, seules les alertes utiles passent (réveil, réunion, clé, batterie, erreurs).
+- **Réglages** : recherche en haut, sections regroupées (Question, Réunions et appels, Concentration, Affichage et calme, Raccourcis, Intégrations).
+- **Page Santé** (un peu cachée : lien « Santé › » en bas des réglages, ou `santé`) : planner, file des saisies, agenda ICS, pamssh, GitLab, Coder, notifications, Teams, mise à jour, avec un bouton pour réparer.
+- **Appareils** : petite animation quand une souris, un clavier, des AirPods, un casque, une enceinte, un téléphone, une manette ou une montre se connecte (anneau de batterie si connu). Souris et claviers USB détectés aussi.
+
 ## Nouveautés v0.14 (GitLab)
 
 - **Pipelines GitLab** : Réglages › GitLab, l'adresse (https://…) et un jeton personnel avec la portée `read_api` (enregistré chiffré par Windows, jamais réaffiché ; lecture seule). Perch suit **mes** pipelines des 3 dernières heures sur mes 8 projets les plus actifs (ou ceux de `gitlab_projects`, « groupe/projet ») : île repliée avec un point par étape, carte sur l'accueil (clic = ouvrir dans GitLab), badge vert ou rouge à la fin. Relevé toutes les 60 s, 15 s quand un pipeline tourne.

@@ -114,3 +114,124 @@ pub fn confetti(p: &Painter, from: Pos2, age: f32, cols: &[Color32]) {
         p.add(Shape::convex_polygon(vec![q + vec2(-dx, -dy), q + vec2(-dy * 0.4, dx * 0.4), q + vec2(dx, dy), q + vec2(dy * 0.4, -dx * 0.4)], c, Stroke::NONE));
     }
 }
+
+/// Genre d'appareil d'une icône d'appareil.
+pub fn kind_of(i: crate::ui::icons::Icon) -> Option<crate::ui::devices::Kind> {
+    use crate::ui::devices::Kind;
+    use crate::ui::icons::Icon;
+    Some(match i { Icon::Mouse => Kind::Mouse, Icon::Keyboard => Kind::Keyboard, Icon::Buds => Kind::Buds, Icon::Speaker => Kind::Speaker,
+        Icon::Phone => Kind::Phone, Icon::Gamepad => Kind::Gamepad, Icon::Watch => Kind::Watch, _ => return None })
+}
+
+/// Appareil qui se connecte, dessiné dans `r` (repère 24×24) et animé pendant ~3 s après `t` = 0 :
+/// souris en petit huit avec traîne, touches qui s'allument, écouteurs qui tombent, ondes, vibration…
+/// Au-delà de 3,2 s (ou `t` grand), le dessin est fixe.
+pub fn device(p: &Painter, r: Rect, k: crate::ui::devices::Kind, t: f32, col: Color32, battery: Option<u8>) {
+    use crate::ui::devices::Kind;
+    let sc = r.width().min(r.height()) / 24.0;
+    let o = r.center() - vec2(12.0, 12.0) * sc;
+    let u = |x: f32, y: f32| o + vec2(x, y) * sc;
+    let live = t < 3.2;
+    let w = 1.7 * sc;
+    let st = Stroke::new(w, col);
+    let rrect = |x: f32, y: f32, ww: f32, hh: f32, rad: f32, fill: bool, c: Color32| {
+        let rc = Rect::from_min_size(u(x, y), vec2(ww, hh) * sc);
+        if fill { p.rect_filled(rc, rad * sc, c); } else { p.rect_stroke(rc, rad * sc, Stroke::new(w, c), egui::StrokeKind::Middle); }
+    };
+    match k {
+        Kind::Mouse => {
+            // petit huit pendant 2,4 s, molette qui défile, deux points de traîne
+            let a = if live { t / 2.4 * std::f32::consts::TAU } else { 0.0 };
+            let d = vec2(2.5 * a.sin(), -1.5 * (2.0 * a).sin()) * if live { 1.0 } else { 0.0 };
+            let body = Rect::from_min_size(u(7.0, 3.0) + d * sc, vec2(10.0, 17.0) * sc);
+            p.rect_stroke(body, 5.0 * sc, st, egui::StrokeKind::Middle);
+            let wy = if live { 1.3 * ((t * 5.0).sin() * 0.5 + 0.5) } else { 0.0 };
+            p.line_segment([u(12.0, 6.0 + wy) + d * sc, u(12.0, 9.5 + wy) + d * sc], st);
+            if live {
+                let f = (1.0 - (t - 1.2).abs() / 1.2).clamp(0.0, 1.0) * 0.6;
+                p.circle_filled(u(4.0, 18.0), 0.9 * sc, col.gamma_multiply(f));
+                p.circle_filled(u(2.5, 20.0), 0.7 * sc, col.gamma_multiply(f * 0.7));
+            }
+        }
+        Kind::Keyboard => {
+            rrect(2.0, 5.5, 20.0, 13.5, 2.5, false, col);
+            for i in 0..11 {
+                let (x, y, ww) = if i < 5 { (4.2 + i as f32 * 3.3, 8.0, 2.4) } else if i < 10 { (4.2 + (i - 5) as f32 * 3.3, 11.2, 2.4) } else { (7.5, 14.4, 9.0) };
+                let lit = live && { let k = t - i as f32 * 0.12; (0.0..0.35).contains(&k) };
+                rrect(x, y, ww, 2.2, 0.5, true, col.gamma_multiply(if lit || !live { 1.0 } else { 0.4 }));
+            }
+        }
+        Kind::Buds => {
+            for (i, (x, flip)) in [(8.0f32, -1.0f32), (16.0, 1.0)].into_iter().enumerate() {
+                let k = if live { ((t - 0.18 * i as f32) / 0.5).clamp(0.0, 1.0) } else { 1.0 };
+                let dy = -9.0 * (1.0 - back(k));
+                let a = k.min(1.0);
+                let c = col.gamma_multiply(a);
+                p.add(Shape::ellipse_filled(u(x, 8.0 + dy), vec2(3.2, 3.6) * sc, c));
+                let sx = if flip > 0.0 { x + 0.6 } else { x - 2.8 };
+                rrect(sx, 9.0 + dy, 2.2, 10.0, 1.1, true, c);
+            }
+        }
+        Kind::Headphones => {
+            let pts: Vec<Pos2> = (0..=16).map(|i| { let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0); u(12.0 + 8.0 * a.cos(), 12.0 + 8.0 * a.sin()) }).collect();
+            p.add(Shape::line(pts, st));
+            let s = if live { 1.0 + 0.14 * ((t * 7.0).sin().max(0.0)) } else { 1.0 };
+            for x in [4.75f32, 19.25] { p.rect_filled(Rect::from_center_size(u(x, 16.5), vec2(4.5, 7.0) * sc * s), 1.8 * sc, col); }
+        }
+        Kind::Speaker => {
+            rrect(5.0, 3.0, 10.0, 18.0, 3.0, false, col);
+            p.circle_filled(u(10.0, 14.5), 3.0 * sc, col);
+            p.circle_filled(u(10.0, 7.0), 1.2 * sc, col);
+            for (i, rad) in [5.0f32, 8.0].into_iter().enumerate() {
+                let ph = if live { ((t - 0.3 * i as f32) / 1.6).rem_euclid(1.0) } else { 0.5 };
+                let a = if live { (1.0 - ph) * (ph * 2.5).min(1.0) } else { 1.0 };
+                let pts: Vec<Pos2> = (0..=8).map(|j| { let an = -0.65 + 1.3 * j as f32 / 8.0; u(12.5 + rad * an.cos() + ph * 2.0 - 1.0, 12.5 + rad * an.sin()) }).collect();
+                p.add(Shape::line(pts, Stroke::new(w * 0.9, col.gamma_multiply(a))));
+            }
+        }
+        Kind::Phone => {
+            let buzz = live && (t % 1.8) < 0.65;
+            let dx = if buzz { (t * 60.0).sin() * 1.0 } else { 0.0 };
+            let rc = Rect::from_min_size(u(7.0 + dx, 2.5), vec2(10.0, 19.0) * sc);
+            p.rect_stroke(rc, 2.6 * sc, st, egui::StrokeKind::Middle);
+            p.line_segment([u(10.5 + dx, 5.0), u(13.5 + dx, 5.0)], st);
+            if buzz { for x in [4.0f32, 20.0] { p.line_segment([u(x, 9.0), u(x, 15.0)], st); } }
+        }
+        Kind::Gamepad => {
+            let pts = [u(6.5, 7.0), u(17.5, 7.0), u(21.8, 12.6), u(20.6, 17.2), u(16.2, 18.3), u(14.5, 16.0), u(9.5, 16.0), u(7.8, 18.3), u(3.4, 17.2), u(2.2, 12.6)];
+            p.add(Shape::closed_line(pts.to_vec(), st));
+            p.line_segment([u(7.5, 10.0), u(7.5, 14.0)], st);
+            p.line_segment([u(5.5, 12.0), u(9.5, 12.0)], st);
+            let cols = [Color32::from_rgb(255, 55, 95), Color32::from_rgb(48, 209, 88), Color32::from_rgb(10, 132, 255)];
+            for (i, (x, y)) in [(16.5f32, 10.8f32), (18.6, 12.9), (14.4, 12.9)].into_iter().enumerate() {
+                let on = !live || ((t - 0.25 * i as f32) % 1.5) < 0.45;
+                p.circle_filled(u(x, y), 1.1 * sc, cols[i].gamma_multiply(if on { 1.0 } else { 0.35 }));
+            }
+        }
+        Kind::Watch => {
+            rrect(8.5, 1.5, 7.0, 4.0, 1.0, true, col.gamma_multiply(0.55));
+            rrect(8.5, 18.5, 7.0, 4.0, 1.0, true, col.gamma_multiply(0.55));
+            p.circle_stroke(u(12.0, 12.0), 6.6 * sc, st);
+            let a = if live { t / 3.0 * std::f32::consts::TAU } else { 0.0 } - std::f32::consts::FRAC_PI_2;
+            p.line_segment([u(12.0, 12.0), u(12.0 + 4.4 * a.cos(), 12.0 + 4.4 * a.sin())], st);
+            p.circle_filled(u(12.0, 12.0), 1.0 * sc, col);
+        }
+        Kind::Pen | Kind::Other => {
+            let pts: Vec<Pos2> = (0..=12).map(|i| { let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0); u(12.0 + 7.7 * a.cos(), 13.5 + 7.7 * a.sin()) }).collect();
+            p.add(Shape::line(pts, st));
+            for x in [4.3f32, 19.7] { p.rect_filled(Rect::from_center_size(u(x, 16.5), vec2(3.8, 7.0) * sc), 1.2 * sc, col); }
+        }
+    }
+    let _ = battery;
+}
+
+/// Courbe « back-out » (léger dépassement puis retour).
+fn back(t: f32) -> f32 { let c = 1.7; let x = t - 1.0; 1.0 + (c + 1.0) * x * x * x + c * x * x }
+
+/// Anneau de batterie autour du badge (vert, rouge sous 15 %), qui se remplit pendant la première seconde.
+pub fn battery_ring(p: &Painter, c: Pos2, rad: f32, pct: u8, t: f32) {
+    let f = (pct as f32 / 100.0) * ease(t / 0.9);
+    p.circle_stroke(c, rad, Stroke::new(2.2, Color32::from_white_alpha(30)));
+    let col = if pct < 15 { Color32::from_rgb(255, 69, 58) } else { Color32::from_rgb(48, 209, 88) };
+    ring(p, c, rad, f, col);
+}

@@ -61,6 +61,15 @@ pub(crate) struct Extras {
     pub chosen_meeting: Option<(i64, String)>,
     /// tâche liée à l'appel en cours (« Lier une tâche ») : le temps de l'appel y va à la fin
     pub call_task: Option<String>,
+    pub undo: Option<crate::polish::Undo>,
+    /// agenda : jour affiché (0 = aujourd'hui) et ligne « ajouter du temps » ouverte
+    pub agenda_day: i64,
+    pub agenda_add: Option<String>,
+    pub settings_q: String,
+    /// souris / claviers USB ; dernière annonce d'appareil (genre, connecté, quand) ; animation en cours
+    pub hid: ui::devices::Hid,
+    pub dev_last: Option<(ui::devices::Kind, bool, Instant)>,
+    pub dev_anim: Option<(ui::devices::Kind, Option<u8>, bool)>,
 }
 
 impl Extras {
@@ -72,6 +81,13 @@ impl Extras {
             joined: None,
             chosen_meeting: None,
             call_task: None,
+            undo: None,
+            agenda_day: 0,
+            agenda_add: None,
+            settings_q: String::new(),
+            hid: if cfg.bluetooth { ui::devices::Hid::start(w(ctx)) } else { ui::devices::Hid::start(|| {}) },
+            dev_last: None,
+            dev_anim: None,
             bright: Brightness::start(w(ctx)),
             bt: if cfg.bluetooth { Bluetooth::start(w(ctx)) } else { Bluetooth::start(|| {}) },
             notifs: Notifs::start(cfg.notifications, w(ctx)),
@@ -154,13 +170,11 @@ impl App {
         }
         for e in self.x.bt.take() {
             match e {
-                bluetooth::Event::Connected(d) => {
-                    let b = d.battery.map(|b| format!(" · {b} %")).unwrap_or_default();
-                    self.badge(Icon::Headset, format!("{} connecté{b}", short(&d.name, 30)), pal().accent, 4.0);
-                }
-                bluetooth::Event::Disconnected(d) => self.badge(Icon::Headset, format!("{} déconnecté", short(&d.name, 30)), SUB, 3.0),
+                bluetooth::Event::Connected(d) => self.device_badge(ui::devices::kind(&d.name), Some(&d.name), d.battery, true),
+                bluetooth::Event::Disconnected(d) => self.device_badge(ui::devices::kind(&d.name), Some(&d.name), None, false),
             }
         }
+        for (k, on) in self.x.hid.take() { self.device_badge(k, None, None, on); }
         if let Access::Denied(why) = self.x.notifs.access() && !self.x.notif_told {
             self.x.notif_told = true;
             self.toast(format!("Notifications Windows indisponibles : {}", short(&why, 70)), SUB, 6.0);
@@ -173,6 +187,25 @@ impl App {
             else { self.badge(Icon::Download, format!("Téléchargement interrompu · {}", short(&d.name, 30)), pal().warn, 4.0); }
         }
         if !self.x.progress.active().is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
+        // démos v0.16 : santé, agenda:<jour>, reglages:<recherche>, appareil:<nom>[:batterie] (badge ~4,2 s après le lancement)
+        if let Some(d) = self.x.demo.clone() {
+            static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let t0 = *T0.get_or_init(Instant::now);
+            if d == "sante" { self.view = View::Health; self.entered = false; self.left_at = None; return; }
+            if let Some(n) = d.strip_prefix("agenda:") { self.x.agenda_day = n.parse().unwrap_or(0); self.view = View::Agenda; self.entered = false; self.left_at = None; return; }
+            if let Some(q) = d.strip_prefix("reglages:") { self.x.settings_q = q.to_string(); self.view = View::Settings; self.entered = false; self.left_at = None; return; }
+            if let Some(n) = d.strip_prefix("appareil:") {
+                let wait: f32 = std::env::var("PERCH_DEMO_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(4.2);
+                if self.x.dev_last.is_none() && t0.elapsed().as_secs_f32() > wait {
+                    let mut it = n.split(':');
+                    let name = it.next().unwrap_or("").to_string();
+                    let bat = it.next().and_then(|b| b.parse().ok());
+                    self.device_badge(ui::devices::kind(&name), Some(&name), bat, true);
+                }
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+        }
         // démos des captures : PERCH_DEMO=lanceur:<recherche> ou minuteur (la vue reste ouverte)
         if let Some(d) = self.x.demo.clone() && (d.starts_with("lanceur") || d == "minuteur" || d == "chrono" || d == "activite" || d == "respirer" || d == "reglages" || d == "accueil") {
             if d == "accueil" { self.view = View::Peek; self.entered = false; self.left_at = None; return; }
@@ -244,6 +277,8 @@ impl App {
     }
     /// Choisir la réunion où l'on est (plusieurs à la même heure).
     pub(crate) fn choose_meeting(&mut self, m: &perch::worklog::plan::Meeting) {
+        let prev = self.x.chosen_meeting.clone();
+        self.push_undo(format!("{} : {}", tr("Réunion choisie"), short(&m.title, 30)), crate::polish::UndoOp::Meeting(prev));
         self.x.chosen_meeting = Some((m.start, m.title.clone()));
         self.x.joined = None;
     }
@@ -527,7 +562,7 @@ impl App {
                     icons::paint(ui.painter(), r, Icon::File, SUB);
                     ui.label(rt(short(&shelf::describe(p), 44)).font(reg(13.5)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icons::button(ui, Icon::Close, 11.0, "Retirer").clicked() { remove = Some(p.clone()); }
+                        if icons::button(ui, Icon::Close, 11.0, "Retirer (Ctrl+Z la remet)").clicked() { remove = Some(p.clone()); }
                         if pill(ui, "Dossier", false, true).clicked() { files::reveal(p); }
                         if pill(ui, "Ouvrir", false, true).clicked() { files::open(p); }
                         if pill(ui, "Copier", true, true).clicked() {
@@ -538,7 +573,7 @@ impl App {
                 });
             }
         });
-        if let Some(p) = remove { self.x.shelf.remove(&p); }
+        if let Some(p) = remove { self.x.shelf.remove(&p); self.push_undo(format!("{} : {}", tr("Retiré de l'étagère"), short(&shelf::describe(&p), 30)), crate::polish::UndoOp::Shelf(p)); }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if pill(ui, &format!("Tout copier ({})", list.len()), false, true).clicked() && files::copy_files(&list) {
@@ -579,6 +614,7 @@ impl App {
             ui.add_space(4.0);
             self.x.tools.chips_h = ui.cursor().top() - top;
         }
+        if self.command_row(ui, enter) { return; }
         let took = self.tools_card(ui, enter);
         if took { r.request_focus(); }
         if self.x.tools.card_h > 0.0 { ui.add_space(4.0); }

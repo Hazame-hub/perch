@@ -266,6 +266,7 @@ impl App {
         let goal = self.cfg.day_goal_min.max(1) as i64;
         let before = self.today_summary().1;
         self.m.journal.add(a, b, t);
+        self.push_undo(format!("{} {} · {}", tr("Saisi"), dur((b - a) / 1000), short(t, 30)), crate::polish::UndoOp::Log { start: a, end: b, text: t.to_string() });
         let after = self.today_summary().1;
         // objectif du jour franchi : confettis
         if before < goal && after >= goal {
@@ -575,131 +576,214 @@ impl App {
 
     pub(crate) fn settings_view(&mut self, ui: &mut egui::Ui) {
         self.header(ui, "Réglages", "enregistrés tout de suite dans config.json");
-        ui.add_space(8.0);
-        egui::ScrollArea::vertical().id_salt("reglages-defile").max_height(410.0).auto_shrink([false, false]).show(ui, |ui| self.settings_body(ui));
+        ui.add_space(6.0);
+        // recherche : filtre les sections et les options (casse et accents ignorés, français ou anglais)
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.x.settings_q).hint_text(rt("Chercher un réglage… (pomodoro, réunion, calme, gitlab)").color(FAINT))
+                .font(reg(13.5)).desired_width(ui.available_width() - 90.0).margin(vec2(10.0, 6.0)));
+            if self.want_focus { r.request_focus(); self.want_focus = false; }
+            if !self.x.settings_q.is_empty() && (pill(ui, "Effacer", false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))) { self.x.settings_q.clear(); }
+        });
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().id_salt("reglages-defile").max_height(380.0).auto_shrink([false, false]).show(ui, |ui| self.settings_body(ui));
     }
 
     fn settings_body(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
-        ui.label(rt("Question « sur quoi as-tu travaillé ? »").font(bold(12.5)).color(SUB));
-        // quand Perch demande « sur quoi as-tu travaillé ? »
-        ui.horizontal(|ui| {
-            ui.label(rt("Question toutes les").font(reg(13.0)).color(SUB));
-            for m in [15u32, 20, 30, 45, 60, 90, 120] {
-                let l = if m >= 60 { if m % 60 == 0 { format!("{} h", m / 60) } else { format!("{} h {:02}", m / 60, m % 60) } } else { format!("{m} min") };
-                if ui.selectable_label(self.cfg.interval_min == m, rt(l).font(reg(13.0))).clicked() { self.cfg.interval_min = m; changed = true; }
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(rt("Questions entre").font(reg(13.0)).color(SUB));
-            let hour = |ui: &mut egui::Ui, v: &mut u32, lo: u32, hi: u32| -> bool {
-                let mut ch = false;
-                if pill(ui, "−", false, *v > lo).clicked() { *v -= 1; ch = true; }
-                ui.label(rt(format!("{:02}:00", v)).font(bold(13.5)));
-                if pill(ui, "+", false, *v < hi).clicked() { *v += 1; ch = true; }
-                ch
-            };
-            let (mut a, mut b) = (self.cfg.day_start_h, self.cfg.day_end_h);
-            if hour(ui, &mut a, 0, b.saturating_sub(1)) { self.cfg.day_start_h = a; changed = true; }
-            ui.label(rt("et").font(reg(13.0)).color(SUB));
-            if hour(ui, &mut b, a + 1, 24) { self.cfg.day_end_h = b; changed = true; }
-            ui.label(rt("· hors de ces heures, rien n'est demandé").font(reg(11.5)).color(FAINT));
-        });
-        ui.add_space(8.0);
-        ui.label(rt("Couleurs").font(bold(12.5)).color(SUB));
-        ui.horizontal(|ui| {
-            for (id, name, p) in PALETTES {
-                let on = self.cfg.theme == id || (id == "vif" && !PALETTES.iter().any(|x| x.0 == self.cfg.theme));
-                let (r, resp) = ui.allocate_exact_size(vec2(150.0, 40.0), egui::Sense::click());
-                let painter = ui.painter();
-                painter.rect_filled(r, 14.0, if on { Color32::from_rgb(40, 40, 46) } else { FIELD });
-                if on { painter.rect_stroke(r, 14.0, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside); }
-                painter.text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, tr(name), bold(13.0), INK);
-                for (i, c) in [p.accent, p.ok, p.warn, p.pink, p.over].iter().enumerate() {
-                    painter.circle_filled(pos2(r.left() + 66.0 + 15.0 * i as f32, r.center().y), 5.5, *c);
+        let q = plan::fold(self.x.settings_q.trim());
+        // un texte correspond s'il contient la recherche, en français ou traduit
+        let hit = |s: &str| q.is_empty() || plan::fold(s).contains(&q) || plan::fold(&tr(s)).contains(&q);
+        // section visible si son titre, un mot-clé ou une de ses options correspond
+        let sec = |ui: &mut egui::Ui, title: &str, keys: &str, opts: &[&str]| -> Option<bool> {
+            let all = hit(title) || keys.split(',').any(|k| !q.is_empty() && plan::fold(k.trim()).contains(&q));
+            if !all && !opts.iter().any(|o| hit(o)) { return None; }
+            ui.add_space(10.0);
+            ui.label(rt(title).font(bold(13.0)).color(INK));
+            ui.add_space(2.0);
+            Some(all)
+        };
+        type Tog = (&'static str, fn(&mut Config) -> &mut bool);
+        let toggles = |me: &mut App, ui: &mut egui::Ui, all: bool, list: &[Tog]| -> bool {
+            let mut ch = false;
+            let shown: Vec<&Tog> = list.iter().filter(|t| all || q.is_empty() || plan::fold(t.0).contains(&q) || plan::fold(&tr(t.0)).contains(&q)).collect();
+            egui::Grid::new(ui.next_auto_id()).num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
+                for (i, (label, f)) in shown.iter().enumerate() {
+                    if ui.checkbox(f(&mut me.cfg), rt(*label).font(reg(13.0))).changed() { ch = true; }
+                    if i % 2 == 1 { ui.end_row(); }
                 }
-                if resp.clicked() { self.cfg.theme = id.to_string(); set_theme(id); changed = true; }
-            }
-        });
-        ui.add_space(8.0);
-        ui.label(rt("Options").font(bold(12.5)).color(SUB));
-        let toggles: [(&str, fn(&mut Config) -> &mut bool); 21] = [
-            ("Carillon avec le réveil", |c| &mut c.alarm_sound),
-            ("Musique en pause pendant les appels", |c| &mut c.pause_music_in_calls),
-            ("Proposer le ticket vu dans la fenêtre active", |c| &mut c.detect_ticket),
-            ("Notifications en attente pendant un minuteur", |c| &mut c.focus_quiet),
-            ("Captures d'écran sur l'étagère", |c| &mut c.screenshots_to_shelf),
-            ("Bilan du jour à l'heure de fin", |c| &mut c.day_summary),
-            ("Voyant VPN", |c| &mut c.vpn),
-            ("Animation de charge", |c| &mut c.charge_animation),
-            ("Se cacher en plein écran", |c| &mut c.hide_fullscreen),
+            });
+            ch
+        };
+
+        // ----- Questions -----
+        let qs: [Tog; 5] = [
             ("Ouvrir la question tout de suite", |c| &mut c.ask_popup),
+            ("Proposer le ticket vu dans la fenêtre active", |c| &mut c.detect_ticket),
             ("Lire VS Code / code-server (dossier, branche)", |c| &mut c.ide),
             ("Proposer de commencer quand je code", |c| &mut c.ide_nudge),
-            ("Interface en anglais", |c| &mut c.english),
+            ("Bilan du jour à l'heure de fin", |c| &mut c.day_summary),
+        ];
+        if let Some(all) = sec(ui, "Question « sur quoi as-tu travaillé ? »", "question, intervalle, heures, interval, hours, ask", &qs.map(|t| t.0)) {
+            if all || hit("Question toutes les") || hit("Questions entre") {
+                ui.horizontal(|ui| {
+                    ui.label(rt("Question toutes les").font(reg(13.0)).color(SUB));
+                    for m in [15u32, 20, 30, 45, 60, 90, 120] {
+                        let l = if m >= 60 { if m % 60 == 0 { format!("{} h", m / 60) } else { format!("{} h {:02}", m / 60, m % 60) } } else { format!("{m} min") };
+                        if ui.selectable_label(self.cfg.interval_min == m, rt(l).font(reg(13.0))).clicked() { self.cfg.interval_min = m; changed = true; }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(rt("Questions entre").font(reg(13.0)).color(SUB));
+                    let hour = |ui: &mut egui::Ui, v: &mut u32, lo: u32, hi: u32| -> bool {
+                        let mut ch = false;
+                        if pill(ui, "−", false, *v > lo).clicked() { *v -= 1; ch = true; }
+                        ui.label(rt(format!("{:02}:00", v)).font(bold(13.5)));
+                        if pill(ui, "+", false, *v < hi).clicked() { *v += 1; ch = true; }
+                        ch
+                    };
+                    let (mut a, mut b) = (self.cfg.day_start_h, self.cfg.day_end_h);
+                    if hour(ui, &mut a, 0, b.saturating_sub(1)) { self.cfg.day_start_h = a; changed = true; }
+                    ui.label(rt("et").font(reg(13.0)).color(SUB));
+                    if hour(ui, &mut b, a + 1, 24) { self.cfg.day_end_h = b; changed = true; }
+                    ui.label(rt("· hors de ces heures, rien n'est demandé").font(reg(11.5)).color(FAINT));
+                });
+                ui.add_space(4.0);
+            }
+            if toggles(self, ui, all, &qs) { changed = true; }
+        }
+
+        // ----- Réunions et appels -----
+        let calls: [Tog; 3] = [
             ("Réunion : saisir l'appel sur son ticket", |c| &mut c.call_autolog),
+            ("Musique en pause pendant les appels", |c| &mut c.pause_music_in_calls),
             ("Alertes Jira (statut, assigné)", |c| &mut c.jira_alerts),
+        ];
+        if let Some(all) = sec(ui, "Réunions et appels", "teams, meeting, call, agenda, ics, jira", &calls.map(|t| t.0)) {
+            if toggles(self, ui, all, &calls) { changed = true; }
+        }
+
+        // ----- Concentration -----
+        let focus: [Tog; 4] = [
             ("Pomodoro : ne pas déranger", |c| &mut c.pomo_dnd),
             ("… et celui de Windows", |c| &mut c.windows_dnd),
-            ("Notes aussi dans un fichier Markdown du jour", |c| &mut c.notes_md),
-            ("Serveurs CyberArk : pastille « joignable »", |c| &mut c.ssh_dots),
+            ("Notifications en attente pendant un minuteur", |c| &mut c.focus_quiet),
             ("20-20-20 : reposer les yeux", |c| &mut c.eye_rest),
-            ("Courbe du débit pendant un gros transfert", |c| &mut c.net_spark),
         ];
-        egui::Grid::new("reglages").num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
-            for (i, (label, f)) in toggles.iter().enumerate() {
-                let v = f(&mut self.cfg);
-                if ui.checkbox(v, rt(*label).font(reg(13.0))).changed() { changed = true; }
-                if i % 2 == 1 { ui.end_row(); }
+        if let Some(all) = sec(ui, "Concentration", "pomodoro, minuteur, timer, focus, son, bruit, sound, yeux", &focus.map(|t| t.0)) {
+            if all || hit("Pomodoro") {
+                ui.horizontal(|ui| {
+                    ui.label(rt("Pomodoro").font(reg(13.0)).color(SUB));
+                    for m in [25u32, 50] {
+                        if ui.selectable_label(self.cfg.pomodoro_min == m, rt(format!("{m} min")).font(reg(13.0))).clicked() {
+                            self.cfg.pomodoro_min = m; self.cfg.break_min = if m == 50 { 10 } else { 5 }; changed = true;
+                        }
+                    }
+                    ui.add_space(12.0);
+                    if pill(ui, "Ne pas déranger de Windows…", false, true).clicked() { winx::open_quiet_settings(); }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(rt("Son du Pomodoro").font(reg(13.0)).color(SUB));
+                    for (k, l) in [("", "Aucun"), ("brown", "Bruit brun"), ("pink", "Pluie (bruit rose)")] {
+                        if ui.selectable_label(self.cfg.focus_sound == k, rt(l).font(reg(13.0))).clicked() { self.cfg.focus_sound = k.to_string(); changed = true; }
+                    }
+                    if !self.cfg.focus_sound.is_empty() {
+                        ui.label(rt("Volume").font(reg(12.5)).color(SUB));
+                        if ui.add(egui::Slider::new(&mut self.cfg.focus_volume, 5..=100).show_value(false)).drag_stopped() { changed = true; }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(rt("Lien au début du Pomodoro").font(reg(13.0)).color(SUB));
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.cfg.focus_url).hint_text(rt("https://… (radio lo-fi, playlist), vide = aucun").color(FAINT))
+                        .font(reg(13.0)).desired_width(300.0));
+                    if r.lost_focus() { changed = true; }
+                });
+                ui.add_space(4.0);
             }
-        });
-        ui.add_space(8.0);
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label(rt("Pomodoro").font(reg(13.0)).color(SUB));
-            for m in [25u32, 50] {
-                if ui.selectable_label(self.cfg.pomodoro_min == m, rt(format!("{m} min")).font(reg(13.0))).clicked() {
-                    self.cfg.pomodoro_min = m; self.cfg.break_min = if m == 50 { 10 } else { 5 }; changed = true;
+            if toggles(self, ui, all, &focus) { changed = true; }
+        }
+
+        // ----- Affichage et calme -----
+        let look: [Tog; 10] = [
+            ("Mode calme (moins d'animations et d'alertes)", |c| &mut c.calm),
+            ("Interface en anglais", |c| &mut c.english),
+            ("Se cacher en plein écran", |c| &mut c.hide_fullscreen),
+            ("Animation de charge", |c| &mut c.charge_animation),
+            ("Appareils : animation à la connexion", |c| &mut c.bluetooth),
+            ("Carillon avec le réveil", |c| &mut c.alarm_sound),
+            ("Voyant VPN", |c| &mut c.vpn),
+            ("Courbe du débit pendant un gros transfert", |c| &mut c.net_spark),
+            ("Captures d'écran sur l'étagère", |c| &mut c.screenshots_to_shelf),
+            ("Notes aussi dans un fichier Markdown du jour", |c| &mut c.notes_md),
+        ];
+        if let Some(all) = sec(ui, "Affichage et calme", "couleurs, thème, theme, calm, langue, english, bluetooth, souris, airpods, animation", &look.map(|t| t.0)) {
+            if all || hit("Couleurs") {
+                ui.horizontal(|ui| {
+                    for (id, name, p) in PALETTES {
+                        let on = self.cfg.theme == id || (id == "vif" && !PALETTES.iter().any(|x| x.0 == self.cfg.theme));
+                        let (r, resp) = ui.allocate_exact_size(vec2(150.0, 40.0), egui::Sense::click());
+                        let painter = ui.painter();
+                        painter.rect_filled(r, 14.0, if on { Color32::from_rgb(40, 40, 46) } else { FIELD });
+                        if on { painter.rect_stroke(r, 14.0, Stroke::new(1.5, p.accent), egui::StrokeKind::Inside); }
+                        painter.text(pos2(r.left() + 12.0, r.center().y), egui::Align2::LEFT_CENTER, tr(name), bold(13.0), INK);
+                        for (i, c) in [p.accent, p.ok, p.warn, p.pink, p.over].iter().enumerate() {
+                            painter.circle_filled(pos2(r.left() + 66.0 + 15.0 * i as f32, r.center().y), 5.5, *c);
+                        }
+                        if resp.clicked() { self.cfg.theme = id.to_string(); set_theme(id); changed = true; }
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            let was = self.cfg.calm;
+            if toggles(self, ui, all, &look) { changed = true; }
+            if self.cfg.calm != was { let c = self.cfg.calm; self.cfg.calm = was; self.set_calm(c); }
+        }
+
+        // ----- Raccourcis -----
+        if sec(ui, "Raccourcis clavier", "hotkey, shortcut, clavier, keyboard, commande, ctrl", &[]).is_some() {
+            let rows = [(self.cfg.hotkey_cmd.clone(), "barre de commande : saisir, minuteur, serveur, outil"), (self.cfg.hotkey.clone(), "ouvrir Perch"),
+                        (self.cfg.hotkey_work.clone(), "commencer / arrêter le travail"), (self.cfg.hotkey_task.clone(), "changer de tâche"),
+                        (self.cfg.hotkey_pause.clone(), "pause"), ("Ctrl+Z".into(), "annuler la dernière action (2 min)")];
+            egui::Grid::new("raccourcis").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+                for (k, what) in rows {
+                    ui.label(rt(k).font(bold(12.5)).color(pal().accent));
+                    ui.label(rt(what).font(reg(12.5)).color(SUB));
+                    ui.end_row();
                 }
+            });
+            ui.label(rt("à changer dans config.json (hotkey_cmd, hotkey…)").font(reg(11.0)).color(FAINT));
+        }
+
+        // ----- Intégrations -----
+        let ssh: [Tog; 1] = [("Serveurs CyberArk : pastille « joignable »", |c| &mut c.ssh_dots)];
+        if let Some(all) = sec(ui, "Intégrations", "coder, gitlab, cyberark, pamssh, ssh, rdp, ics, agenda, calendrier, vpn, serveur, token", &ssh.map(|t| t.0)) {
+            if all || hit("Serveur à tester") {
+                ui.horizontal(|ui| {
+                    ui.label(rt("Serveur à tester").font(reg(13.0)).color(SUB));
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.m.vpn_edit).hint_text(rt("hôte:port, ex. serveur.entreprise.org:22").color(FAINT))
+                        .font(reg(13.0)).desired_width(300.0));
+                    if r.lost_focus() && self.m.vpn_edit.trim() != self.cfg.vpn_check {
+                        self.cfg.vpn_check = self.m.vpn_edit.trim().to_string(); self.m.reach_at = None; *self.m.reach.lock().unwrap() = None; changed = true;
+                    }
+                });
+                ui.add_space(6.0);
             }
-            ui.add_space(12.0);
-            if pill(ui, "Ne pas déranger de Windows…", false, true).clicked() { winx::open_quiet_settings(); }
+            if all || hit("ics") || hit("agenda") || hit("calendrier") { if self.ics_settings(ui) { changed = true; } ui.add_space(6.0); }
+            if all || hit("cyberark") || hit("pamssh") || hit("ssh") || hit("rdp") { self.pam_settings(ui); if toggles(self, ui, true, &ssh) { changed = true; } ui.add_space(6.0); }
+            if all || hit("gitlab") { if self.gitlab_settings(ui) { changed = true; } ui.add_space(6.0); }
+            if all || hit("coder") { if self.coder_settings(ui) { changed = true; } }
+        }
+
+        // pied : guide, et la page Santé (un peu cachée)
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
             if pill(ui, "Guide de démarrage", false, true).clicked() { self.open_guide(); }
+            ui.add_space(8.0);
+            let r = ui.add(egui::Label::new(rt("Santé ›").font(reg(11.5)).color(FAINT)).sense(egui::Sense::click()));
+            if r.clicked() { self.view = View::Health; }
+            r.on_hover_text(tr("Planner, pamssh, agenda, GitLab… et de quoi les réparer"));
         });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(rt("Son du Pomodoro").font(reg(13.0)).color(SUB));
-            for (k, l) in [("", "Aucun"), ("brown", "Bruit brun"), ("pink", "Pluie (bruit rose)")] {
-                if ui.selectable_label(self.cfg.focus_sound == k, rt(l).font(reg(13.0))).clicked() { self.cfg.focus_sound = k.to_string(); changed = true; }
-            }
-            if !self.cfg.focus_sound.is_empty() {
-                ui.label(rt("Volume").font(reg(12.5)).color(SUB));
-                if ui.add(egui::Slider::new(&mut self.cfg.focus_volume, 5..=100).show_value(false)).drag_stopped() { changed = true; }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(rt("Lien au début du Pomodoro").font(reg(13.0)).color(SUB));
-            let r = ui.add(egui::TextEdit::singleline(&mut self.cfg.focus_url).hint_text(rt("https://… (radio lo-fi, playlist), vide = aucun").color(FAINT))
-                .font(reg(13.0)).desired_width(300.0));
-            if r.lost_focus() { changed = true; }
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(rt("Serveur à tester").font(reg(13.0)).color(SUB));
-            let r = ui.add(egui::TextEdit::singleline(&mut self.m.vpn_edit).hint_text(rt("hôte:port, ex. serveur.entreprise.org:22").color(FAINT))
-                .font(reg(13.0)).desired_width(300.0));
-            if r.lost_focus() && self.m.vpn_edit.trim() != self.cfg.vpn_check {
-                self.cfg.vpn_check = self.m.vpn_edit.trim().to_string(); self.m.reach_at = None; *self.m.reach.lock().unwrap() = None; changed = true;
-            }
-        });
-        ui.add_space(6.0);
-        if self.coder_settings(ui) { changed = true; }
-        ui.add_space(6.0);
-        if self.gitlab_settings(ui) { changed = true; }
-        self.pam_settings(ui);
-        ui.add_space(6.0);
-        if self.ics_settings(ui) { changed = true; }
         if changed {
             ui::lang::set_lang(if self.cfg.english { "en" } else { "fr" });
             if let Err(e) = self.cfg.save(&data_dir().join("config.json")) { self.toast(format!("Réglages non enregistrés : {e}"), pal().warn, 4.0); }

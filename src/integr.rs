@@ -129,7 +129,8 @@ impl App {
     /// « Lier une tâche » pendant un appel ou une réunion : le temps de l'appel ira à cette tâche, et si c'est
     /// un ticket, la réunion de l'agenda est retenue pour ce ticket (les prochaines fois, c'est automatique).
     pub(crate) fn link_call(&mut self, t: &str) {
-        self.x.call_task = Some(t.to_string());
+        let prev = self.x.call_task.replace(t.to_string());
+        self.push_undo(format!("{} : {}", tr("Appel lié"), short(t, 30)), crate::polish::UndoOp::CallTask(prev));
         let n = now_ms();
         if let Some(m) = self.meeting_now(n).filter(|m| m.start - n <= 10 * 60_000)
             && let Some(k) = t.split_whitespace().next().filter(|k| plan::is_key(k)) {
