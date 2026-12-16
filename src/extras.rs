@@ -53,6 +53,10 @@ pub(crate) struct Extras {
     demo: Option<String>,
     pub tools: crate::toolsui::Tools,
     pub comps: crate::compsui::Comps,
+    /// Teams vu par l'accessibilité : micro coupé dans Teams, fenêtre de la réunion
+    pub teams: ui::teams::Teams,
+    /// début de la réunion de l'agenda qu'on a rejointe (annoncée une fois)
+    pub joined: Option<i64>,
 }
 
 impl Extras {
@@ -60,6 +64,8 @@ impl Extras {
         let w = |c: &egui::Context| { let c = c.clone(); move || c.request_repaint() };
         Extras {
             audio: Audio::start(w(ctx)),
+            teams: ui::teams::Teams::start(w(ctx)),
+            joined: None,
             bright: Brightness::start(w(ctx)),
             bt: if cfg.bluetooth { Bluetooth::start(w(ctx)) } else { Bluetooth::start(|| {}) },
             notifs: Notifs::start(cfg.notifications, w(ctx)),
@@ -109,6 +115,10 @@ impl App {
                 self.x.usage = privacy::usage();
                 if let Some(call) = self.x.calls.feed(now, &self.x.usage.mic) { self.x.pending_call = Some(call); }
             }
+            // Teams n'est relevé que pendant un appel ou autour d'une réunion de l'agenda
+            let near = self.plans.next_meeting(now).is_some_and(|m| m.start - now <= 10 * 60_000 && m.end > now);
+            self.x.teams.watch(self.cfg.calls && (near || !self.x.usage.mic.is_empty()));
+            self.joined_tick(now);
             if self.cfg.stats { self.x.stats = self.x.sampler.sample().or(self.x.stats); }
             ctx.request_repaint_after(Duration::from_secs(1));
         }
@@ -158,7 +168,8 @@ impl App {
         }
         if !self.x.progress.active().is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
         // démos des captures : PERCH_DEMO=lanceur:<recherche> ou minuteur (la vue reste ouverte)
-        if let Some(d) = self.x.demo.clone() && (d.starts_with("lanceur") || d == "minuteur" || d == "chrono" || d == "activite" || d == "respirer" || d == "reglages") {
+        if let Some(d) = self.x.demo.clone() && (d.starts_with("lanceur") || d == "minuteur" || d == "chrono" || d == "activite" || d == "respirer" || d == "reglages" || d == "accueil") {
+            if d == "accueil" { self.view = View::Peek; self.entered = false; self.left_at = None; return; }
             if d == "reglages" { self.view = View::Settings; self.entered = false; self.left_at = None; return; }
             let d = d.as_str();
             if d == "activite" {
@@ -207,6 +218,22 @@ impl App {
     /// La question attend pendant un appel (micro utilisé depuis plus d'une minute) et en plein écran.
     pub(crate) fn busy(&self) -> bool { self.x.hidden || (self.cfg.calls && self.x.calls.current(now_ms()).is_some()) }
     /// Pendant un appel, l'inactivité clavier/souris ne remet pas la période à zéro.
+    /// Réunion de l'agenda rejointe : une fenêtre Teams porte son titre, ou un appel a commencé
+    /// au plus 10 min avant son début.
+    pub(crate) fn meeting_joined(&self, m: &perch::worklog::plan::Meeting) -> bool {
+        let n = now_ms();
+        if m.start - n > 10 * 60_000 || m.end <= n { return false; }
+        if self.x.teams.seen().windows.iter().any(|w| perch::worklog::call::window_is_meeting(w, &m.title)) { return true; }
+        self.x.calls.current(n).is_some_and(|(s, _)| s >= m.start - 10 * 60_000 && s < m.end)
+    }
+    /// Annonce une fois « Réunion rejointe » et range la carte d'alerte de la réunion.
+    fn joined_tick(&mut self, now: i64) {
+        let Some(m) = self.plans.next_meeting(now).filter(|m| m.start - now <= 10 * 60_000 && m.end > now) else { return };
+        if self.x.joined == Some(m.start) || !self.meeting_joined(&m) { return; }
+        self.x.joined = Some(m.start);
+        if self.view == View::Meeting { self.view = View::Collapsed; self.meeting_card = None; }
+        self.island(Icon::Headset, format!("{} · {}", tr("Réunion rejointe"), short(&m.title, 40)), pal().ok);
+    }
     pub(crate) fn in_call(&self) -> bool { self.cfg.calls && self.x.calls.current(now_ms()).is_some() }
 
     fn call_ended(&mut self, c: Call) {
@@ -367,7 +394,9 @@ impl App {
     /// Ligne « appel / micro » dans le survol : qui utilise le micro et un bouton pour le couper.
     pub(crate) fn call_row(&mut self, ui: &mut egui::Ui) {
         if !self.cfg.calls || (self.x.usage.mic.is_empty() && self.x.usage.cam.is_empty()) { return; }
-        let muted = self.x.audio.mic_muted() == Some(true);
+        // le micro coupé dans Teams compte (Windows ne le voit pas) ; sinon celui de Windows
+        let teams = self.x.teams.seen().mic_muted;
+        let muted = teams.unwrap_or(false) || self.x.audio.mic_muted() == Some(true);
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
             let only_cam = self.x.usage.mic.is_empty();
@@ -378,8 +407,13 @@ impl App {
             let t = match self.x.calls.current(now_ms()) { Some((s, _)) => format!("Appel en cours · {}", mmss((now_ms() - s) as f64 / 1000.0)), None => who.join(" · ") };
             ui.label(rt(short(&t, 48)).font(reg(13.0)).color(INK));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.x.audio.mic_muted().is_some() && pill(ui, if muted { "Rétablir le micro" } else { "Couper le micro" }, muted, true).clicked() {
-                    self.x.audio.toggle_mic();
+                if (teams.is_some() || self.x.audio.mic_muted().is_some()) && pill(ui, if muted { "Rétablir le micro" } else { "Couper le micro" }, muted, true).clicked() {
+                    // Teams présent : on appuie sur son bouton micro ; le micro de Windows n'est rétabli que s'il était coupé
+                    let win_muted = self.x.audio.mic_muted() == Some(true);
+                    if muted {
+                        if teams == Some(true) { self.x.teams.toggle_mic(); }
+                        if win_muted { self.x.audio.toggle_mic(); }
+                    } else if teams.is_some() { self.x.teams.toggle_mic(); } else { self.x.audio.toggle_mic(); }
                     self.island(if muted { Icon::Mic } else { Icon::MicOff }, if muted { "Micro rétabli" } else { "Micro coupé" }, if muted { pal().ok } else { pal().over });
                 }
             });

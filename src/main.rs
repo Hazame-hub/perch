@@ -440,6 +440,8 @@ impl App {
 
     fn target(&self, ctx: &egui::Context) -> Vec2 {
         let t = self.target_inner(ctx);
+        // jamais plus haute que la fenêtre : sinon le bas de l'encoche est coupé net (sans arrondis)
+        let t = vec2(t.x, t.y.min(WIN.y - 2.0 - if design::is_tab(self.view) && !matches!(self.view, View::Peek | View::Timer) { design::TAB_H } else { 0.0 }));
         // les onglets (sauf Accueil et Minuteur, déjà mesurés) ont la barre d'onglets en plus
         if design::is_tab(self.view) && !matches!(self.view, View::Peek | View::Timer) { vec2(t.x.max(540.0), t.y + design::TAB_H) } else { t }
     }
@@ -757,7 +759,16 @@ impl eframe::App for App {
             if design::is_tab(self.view) { self.tab_strip(&mut child); }
             match self.view {
                 View::Collapsed => self.collapsed(&mut child),
-                View::Peek => self.home(&mut child),
+                View::Peek => {
+                    // trop de cartes pour la fenêtre : l'accueil défile au lieu d'être coupé
+                    let room = WIN.y - 2.0 - 24.0 - (child.cursor().top() - top);
+                    // zone à la hauteur permise (et non à celle, encore petite, de la forme qui s'anime)
+                    let r = Rect::from_min_size(child.cursor().min, vec2(child.available_width(), room.max(80.0)));
+                    child.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+                        egui::ScrollArea::vertical().id_salt("accueil-defile").max_height(room.max(80.0)).auto_shrink([false, true])
+                            .show(ui, |ui| self.home(ui));
+                    });
+                }
                 View::Timer => self.timer_tab(&mut child),
                 View::PomoEnd => self.pomo_end_view(&mut child),
                 View::Ask => self.ask(&mut child),

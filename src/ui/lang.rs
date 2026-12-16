@@ -512,6 +512,13 @@ const DICT: &[(&str, &str)] = &[
     ("projets suivis (mes pipelines des 3 dernières heures)", "projects watched (my pipelines from the last 3 hours)"),
     ("jeton refusé (portée read_api ?)", "token refused (read_api scope?)"),
     ("connexion…", "connecting…"),
+    ("pamssh trouvé", "pamssh found"),
+    ("Réunion rejointe", "Meeting joined"),
+    ("Rejointe", "Joined"),
+    ("pamssh introuvable : mets pamssh.exe dans %LOCALAPPDATA%\\Programs\\pamssh", "pamssh not found: put pamssh.exe in %LOCALAPPDATA%\\Programs\\pamssh"),
+    ("recherche de pamssh…", "looking for pamssh…"),
+    ("Chercher", "Search"),
+    ("Cherche pamssh.exe dans le PATH, %LOCALAPPDATA%\\Programs\\pamssh, ton profil et Téléchargements", "Looks for pamssh.exe in PATH, %LOCALAPPDATA%\\Programs\\pamssh, your profile and Downloads"),
 ];
 
 fn sorted() -> &'static Vec<(&'static str, &'static str)> {

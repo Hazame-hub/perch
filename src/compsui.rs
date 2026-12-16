@@ -32,7 +32,7 @@ impl Comps {
     pub fn new(cfg: &Config, ctx: &egui::Context) -> Comps {
         let c = ctx.clone();
         let mut pipes = Vec::new();
-        if std::env::var("PERCH_DEMO").is_ok_and(|d| d == "pipeline") {
+        if std::env::var("PERCH_DEMO").is_ok_and(|d| d == "pipeline" || d == "accueil") {
             let st = |n: &str, s: &str| comps::Stage { name: n.into(), status: s.into() };
             pipes.push((Pipeline { id: "1".into(), name: "deploy-api".into(), status: "running".into(), source: "gitlab".into(), url: None,
                 stages: vec![st("build", "success"), st("test", "success"), st("scan", "running"), st("deploy", "created"), st("verify", "created")] }, Instant::now()));
