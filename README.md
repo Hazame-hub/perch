@@ -218,7 +218,7 @@ Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (d
 |---|---|---|
 | `interval_min` | 20 | minutes entre deux questions (5 à 240) |
 | `port` | 47821 | port local, à reporter dans l'extension s'il change |
-| `extension_id` | `""` | id de l'extension (chrome://extensions) ; vide = toute extension Chrome/Edge |
+| `extension_id` | `""` | id de l'extension (chrome://extensions) ; vide = toute extension Chrome/Edge/Firefox (sous Firefox : l'UUID interne de about:debugging) |
 | `idle_reset_min` | 15 | inactivité qui clôt la période |
 | `day_start_h` / `day_end_h` | 7 / 20 | plage horaire des questions |
 | `hotkey` | `"Ctrl+Alt+Space"` | raccourci global de la question (Ctrl, Alt, Shift, Win + Space, A–Z, 0–9, F1–F24) ; `""` = aucun |
@@ -238,7 +238,7 @@ Les réponses non encore relevées sont dans `queue.jsonl`, les tâches prévues
 ## Sécurité
 
 - Écoute uniquement sur `127.0.0.1` : invisible depuis le réseau.
-- N'accepte que les requêtes de l'extension (en-tête `X-WLP` + origine `chrome-extension://`, id exact si configuré)
+- N'accepte que les requêtes de l'extension (en-tête `X-WLP` + origine `chrome-extension://` ou `moz-extension://`, id exact si configuré)
   et refuse tout autre hôte (protection contre le DNS rebinding). Aucune en-tête CORS : une page web ne peut rien lire.
 - Ne contacte jamais Jira, ne lit ni ne stocke aucun jeton ni cookie.
 - Ne contacte rien d'autre sur Internet, sauf la météo et les paroles si tu les actives (voir Réglages).

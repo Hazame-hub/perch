@@ -89,6 +89,7 @@ fn serveur_refuse_les_pages_web() {
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("Origin", "chrome-extension://abcdefghijklmnop")], "").0, 403); // sans X-WLP
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1"), ("Origin", "https://evil.example")], "").0, 403);
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1"), ("Origin", "chrome-extension://autreextension")], "").0, 403);
+    assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1"), ("Origin", "moz-extension://autre-uuid")], "").0, 403);
     // sans Origin (extension avec permission d'hôte) : admis, une page web envoie toujours Origin
     assert_eq!(http(p, "GET", "/wlp/v1/entries", &[("X-WLP", "1")], "").0, 200);
     assert_eq!(http(p, "OPTIONS", "/wlp/v1/ack", &[("Origin", "https://evil.example")], "").0, 403);
@@ -261,4 +262,13 @@ fn progression_des_telechargements() {
     assert_eq!(opts.progress.take_done().len(), 1);
     let (c, _) = http(port, "POST", "/wlp/v1/progress", EXT, r#"{"x":1}"#);
     assert_eq!(c, 400);
+}
+
+#[test]
+fn origine_firefox() {
+    // Firefox : moz-extension://<uuid>, admise si aucun id n'est configuré ou si l'uuid est celui configuré
+    assert!(server::origin_ok(Some("moz-extension://0f5c1d6e-1111-4b2a-9c3d-2e4f5a6b7c8d"), ""));
+    assert!(server::origin_ok(Some("moz-extension://0f5c1d6e-1111-4b2a-9c3d-2e4f5a6b7c8d"), "0f5c1d6e-1111-4b2a-9c3d-2e4f5a6b7c8d"));
+    assert!(!server::origin_ok(Some("moz-extension://autre"), "abcdefghijklmnop"));
+    assert!(!server::origin_ok(Some("https://moz-extension.example"), ""));
 }

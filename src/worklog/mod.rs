@@ -7,7 +7,7 @@
 //!                             "meetings"?:[{"start","end","title","join"?}],
 //!                             "tickets"?:[{"key","summary","status"?,"rem"?,"over"?}]} → {"days":n,"meetings":m|null,"tickets":t|null}
 //!   POST /wlp/v1/progress ← {"items":[{"id","name","received","total","state"}]} → {"items":n}   (téléchargements)
-//! Chaque requête doit porter « X-WLP: 1 » et une Origin chrome-extension://… (ou l'id exact si configuré).
+//! Chaque requête doit porter « X-WLP: 1 » et une Origin chrome-extension://… ou moz-extension://… (ou l'id exact si configuré).
 pub mod call;
 pub mod coder;
 pub mod comps;
