@@ -295,7 +295,7 @@ impl App {
             }
         } else {
             let mode = self.m.timer_mode.min(2);
-            let (t, s) = match mode { 0 => (format!("{}:00", self.cfg.pomodoro_min), "Pomodoro · fais glisser la règle"), 1 => (format!("{}:00", self.m.timer_min), "Minuteur · fais glisser la règle"), _ => ("0:00".into(), "Chrono libre, sans limite") };
+            let (t, s) = match mode { 0 => (format!("{}:00", self.cfg.pomodoro_min), "Pomodoro · fais glisser la règle, Entrée = saisir"), 1 => (format!("{}:00", self.m.timer_min), "Minuteur · fais glisser la règle, Entrée = saisir"), _ => ("0:00".into(), "Chrono libre, sans limite") };
             (self.focus.current.clone().unwrap_or_default(), s.to_string(), t, if mode == 2 { 0.0 } else { 1.0 }, pal().warn, St::Idle)
         };
         let idle = matches!(st, St::Idle);
@@ -366,6 +366,8 @@ impl App {
         if editable {
             const PX: f32 = 13.0;
             let mut v = value;
+            // on touche la règle : Perch prend le clavier pour qu'Entrée saisisse cette durée
+            if resp.drag_started() || resp.clicked() { ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus); }
             if resp.dragged() { v = (v - resp.drag_delta().x / PX).clamp(1.0, max); self.m.timer_drag = Some(v); }
             if resp.hovered() {
                 let d = ui.input(|i| i.smooth_scroll_delta);
@@ -388,11 +390,23 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             if idle {
                 if tint_pill(ui, "Démarrer", Some(Icon::Play), peach, true).clicked() { act = Some(2); }
+                if editable {
+                    let task = self.focus.current.clone().unwrap_or_default();
+                    let tip = if task.is_empty() { tr("Saisir ce temps (la tâche est demandée d'abord) · Entrée") }
+                              else { format!("{} {} → {} · {}", tr("Saisir"), dur(value.round() as i64 * 60), short(&task, 30), tr("finies maintenant · Entrée")) };
+                    if tint_pill(ui, "Saisir", Some(Icon::Check), pal().ok, true).hover_tr(&tip).clicked() { act = Some(5); }
+                }
             } else {
                 if tint_pill(ui, if paused { "Reprendre" } else { "Pause" }, Some(if paused { Icon::Play } else { Icon::Pause }), peach, true).clicked() { act = Some(if paused { 2 } else { 1 }); }
                 if tint_pill(ui, "Arrêter", Some(Icon::Stop), pal().over, true).hover_tr("Arrêter et enregistrer").clicked() { act = Some(0); }
                 if (self.m.pomo.is_some() || self.focus.run.as_ref().is_some_and(|r| r.goal_min.is_some())) && !paused
                     && tint_pill(ui, "5 min", Some(Icon::Plus), SUB, true).hover_tr("+5 min").clicked() { act = Some(3); }
+                if self.m.pomo.is_some() {
+                    let on = self.focus_sound_on();
+                    let b = icons::button(ui, Icon::Wave, 16.0, if on { "Couper le son de concentration" } else { "Son de concentration (bruit brun ; à régler dans Réglages)" });
+                    if on { ui.painter().circle_stroke(b.rect.center(), b.rect.width() / 2.0 - 1.0, Stroke::new(1.5, peach)); }
+                    if b.clicked() { self.focus_sound_toggle(); }
+                }
                 if icons::button(ui, Icon::Reset, 16.0, if self.m.pomo.is_some() { "Repartir pour une phase complète" } else { "Remettre à zéro (le temps fait est enregistré)" }).clicked() { act = Some(4); }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -400,6 +414,8 @@ impl App {
             });
         });
         let _ = (left, col);
+        // saisie rapide au clavier : règle réglée, Entrée (si aucun champ texte n'a le clavier)
+        if act.is_none() && idle && editable && ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Enter)) { act = Some(5); }
         match act {
             Some(0) => { if self.m.pomo.is_some() { self.pomo_stop(); } else { self.stop_run(); } }
             Some(1) => self.timer_toggle_pause(),
@@ -410,6 +426,7 @@ impl App {
                 else if let Some(r) = self.focus.run.as_mut() { r.goal_min = r.goal_min.map(|g| g + 5); }
             }
             Some(4) => self.timer_reset(),
+            Some(5) => self.quick_log(value.round().max(1.0) as u32),
             _ => {}
         }
         ui.add_space(10.0);

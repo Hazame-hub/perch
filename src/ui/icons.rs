@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon { Alarm, Play, Pause, Next, Prev, Edit, List, Break, Check, Circle, Stop, Calendar, Target, Note, Clip, Back, Close,
     Volume, Mute, Sun, Mic, MicOff, Cam, File, Terminal, Mirror, Download, Bell, Headset,
-    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset, Stretch, Moon }
+    Bolt, Gear, Lock, Chart, Tomato, Plus, Reset, Stretch, Moon, Globe, Key, Drop, Wifi, Wave }
 
 fn tri(p: &egui::Painter, a: Pos2, b: Pos2, c: Pos2, col: Color32) {
     p.add(Shape::convex_polygon(vec![a, b, c], col, Stroke::NONE));
@@ -170,6 +170,45 @@ pub fn paint(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
             p.line_segment([c - vec2(0.0, 0.36 * s), c + vec2(0.0, 0.36 * s)], k);
         }
         Icon::Stretch => super::anim::stretch(p, r, 1.4, col),
+        Icon::Globe => {
+            let st = Stroke::new(0.07 * s, col);
+            p.circle_stroke(c, 0.38 * s, st);
+            p.line_segment([c + vec2(-0.38 * s, 0.0), c + vec2(0.38 * s, 0.0)], st);
+            let ell: Vec<Pos2> = (0..=24).map(|i| { let a = std::f32::consts::TAU * i as f32 / 24.0; c + vec2(0.16 * s * a.cos(), 0.38 * s * a.sin()) }).collect();
+            p.add(Shape::line(ell, st));
+        }
+        Icon::Key => {
+            let st = Stroke::new(0.08 * s, col);
+            let h = c + vec2(-0.18 * s, -0.10 * s);
+            p.circle_stroke(h, 0.17 * s, st);
+            let a = h + vec2(0.12 * s, 0.12 * s);
+            let b = c + vec2(0.34 * s, 0.36 * s);
+            p.line_segment([a, b], st);
+            p.line_segment([c + vec2(0.22 * s, 0.24 * s), c + vec2(0.32 * s, 0.14 * s)], st);
+            p.line_segment([c + vec2(0.12 * s, 0.14 * s), c + vec2(0.20 * s, 0.06 * s)], st);
+        }
+        Icon::Drop => {
+            // pipette : une goutte
+            let mut pts: Vec<Pos2> = (0..=16).map(|i| { let a = std::f32::consts::PI * (i as f32 / 16.0); c + vec2(0.26 * s * a.cos(), 0.12 * s + 0.26 * s * a.sin()) }).collect();
+            pts.push(c + vec2(0.0, -0.42 * s));
+            p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
+        }
+        Icon::Wifi => {
+            let st = Stroke::new(0.08 * s, col);
+            let o = c + vec2(0.0, 0.30 * s);
+            p.circle_filled(o, 0.06 * s, col);
+            for r in [0.22f32, 0.42, 0.62] {
+                let pts: Vec<Pos2> = (0..=10).map(|i| { let a = -std::f32::consts::FRAC_PI_2 - 0.75 + 1.5 * i as f32 / 10.0; o + vec2(r * s * a.cos(), r * s * a.sin()) }).collect();
+                p.add(Shape::line(pts, st));
+            }
+        }
+        Icon::Wave => {
+            // son : barres d'égaliseur
+            for (i, h) in [0.30f32, 0.62, 0.84, 0.50, 0.24].iter().enumerate() {
+                let x = c.x + (-0.32 + 0.16 * i as f32) * s;
+                p.rect_filled(Rect::from_center_size(pos2(x, c.y), vec2(0.09 * s, h * s)), 0.045 * s, col);
+            }
+        }
         Icon::Moon => {
             // croissant : un arc dont l'épaisseur gonfle au milieu (pas de polygone concave à remplir)
             let (rad, n) = (0.30 * s, 28);

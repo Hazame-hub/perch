@@ -56,6 +56,15 @@ pub struct Config {
     pub ide: bool,
     /// Proposer de lancer le mode travail quand on code depuis quelques minutes sans l'avoir lancé.
     pub ide_nudge: bool,
+    /// Chaque note est aussi ajoutée au fichier Markdown du jour (Documents\Perch\notes\AAAA-MM-JJ.md).
+    pub notes_md: bool,
+    /// Son pendant le travail d'un Pomodoro : "" (aucun), "brown", "pink" ; volume 0–100.
+    pub focus_sound: String,
+    pub focus_volume: u32,
+    /// Lien ouvert au début d'un Pomodoro (radio lo-fi, playlist…). Vide = aucun.
+    pub focus_url: String,
+    /// Pastille « joignable » (port 22) à côté des serveurs CyberArk du lanceur.
+    pub ssh_dots: bool,
     /// Se cacher (et différer la question) quand une appli est en plein écran ou en présentation.
     pub hide_fullscreen: bool,
     /// Appels : voyant micro/caméra, la question attend la fin de l'appel puis propose d'en saisir la durée.
@@ -116,6 +125,7 @@ pub struct Place { pub name: String, pub lat: f64, pub lon: f64 }
 impl Default for Config {
     fn default() -> Self {
         Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), hotkey_work: "Ctrl+Alt+W".into(), hotkey_task: "Ctrl+Alt+T".into(), hotkey_pause: "Ctrl+Alt+P".into(), onboarded: false, english: false, coder_url: String::new(), coder_token: String::new(), update_check: true, notify: true, notify_port: super::notify::DEFAULT_PORT, ask_popup: false, ide: true, ide_nudge: true,
+               notes_md: true, focus_sound: String::new(), focus_volume: 35, focus_url: String::new(), ssh_dots: true,
                hide_fullscreen: true, calls: true, hud: true, gestures: true, notifications: true, bluetooth: true, stats: true,
                screen: "primary".into(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
                theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,

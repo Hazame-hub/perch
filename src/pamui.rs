@@ -193,10 +193,14 @@ impl App {
         let (mut open, mut close) = (None, None);
         for h in &hosts {
             let on = s.connected(&h.alias);
+            let dot = if on { None } else { self.ssh_dot(&ui.ctx().clone(), &h.target) };
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::click());
             let p = ui.painter();
             if resp.hovered() { p.rect_filled(r, 8.0, Color32::from_white_alpha(10)); }
-            p.circle_filled(egui::pos2(r.left() + 10.0, r.center().y), 3.5, if on { pal().ok } else { Color32::from_white_alpha(40) });
+            let dc = if on { pal().ok } else { dot.as_ref().map(|d| d.0).unwrap_or(Color32::from_white_alpha(40)) };
+            p.circle_filled(egui::pos2(r.left() + 10.0, r.center().y), 4.0, dc);
+            if !on && dot.is_some() { p.circle_filled(egui::pos2(r.left() + 10.0, r.center().y), 7.0, dc.gamma_multiply(0.18)); }
+            let resp = match &dot { Some((_, tip)) => resp.on_hover_text(tip), None => resp };
             let g = p.layout_no_wrap(h.alias.clone(), bold(13.0), INK);
             let gw = g.size().x;
             p.galley(egui::pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, INK);

@@ -15,6 +15,7 @@ mod upd;
 mod coderui;
 mod pamui;
 mod integr;
+mod toolsui;
 
 use chrono::{Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -451,7 +452,7 @@ impl App {
                 vec2(540.0, self.measured(View::Peek, est))
             }
             View::Meeting => vec2(470.0, 104.0),
-            View::Notes => vec2(500.0, 116.0 + 30.0 * self.notes.list().len().min(5) as f32),
+            View::Notes => vec2(500.0, if self.cfg.notes_md { 140.0 } else { 116.0 } + 30.0 * self.notes.list().len().min(5) as f32),
             View::Clips => {
                 let st = self.clips.store.lock().unwrap();
                 let v = st.view(&self.clip_q, self.clip_filter);
@@ -1088,7 +1089,16 @@ impl App {
     }
 
     fn notes_view(&mut self, ui: &mut egui::Ui) {
-        self.header(ui, "Notes", "gardées sur ce PC");
+        self.header(ui, "Notes", if self.cfg.notes_md { "gardées sur ce PC · copiées dans le fichier du jour (Markdown)" } else { "gardées sur ce PC" });
+        if self.cfg.notes_md {
+            let day = perch::worklog::notes::markdown_dir().join(format!("{}.md", Local::now().format("%Y-%m-%d")));
+            ui.horizontal(|ui| {
+                let l = ui.add(egui::Label::new(rt(if day.exists() { "Ouvrir le fichier du jour ›" } else { "Le fichier du jour sera créé à la première note" }).font(bold(12.0))
+                    .color(if day.exists() { pal().accent } else { FAINT })).sense(egui::Sense::click()));
+                if day.exists() && l.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { ui::files::open(&day); }
+                if day.exists() && ui.add(egui::Label::new(rt("Dossier").font(reg(12.0)).color(SUB)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { ui::files::reveal(&day); }
+            });
+        }
         ui.add_space(4.0);
         let r = ui.add(egui::TextEdit::singleline(&mut self.note_text).hint_text(rt("Une idée, un truc à ne pas oublier… (Entrée)").color(FAINT))
             .font(reg(15.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
@@ -1096,6 +1106,9 @@ impl App {
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.note_text.trim().is_empty() {
             let t = std::mem::take(&mut self.note_text);
             match self.notes.add(now_ms(), &t) { Ok(_) => {} Err(e) => self.toast(format!("Note non enregistrée : {e}"), pal().warn, 4.0) }
+            if self.cfg.notes_md && let Err(e) = perch::worklog::notes::append_markdown(&perch::worklog::notes::markdown_dir(), now_ms(), &t) {
+                self.toast(format!("Fichier du jour : {e}"), pal().warn, 4.0);
+            }
             r.request_focus();
         }
         ui.add_space(4.0);

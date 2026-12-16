@@ -51,6 +51,7 @@ pub(crate) struct Extras {
     /// Dernière salve de sonnerie qui a fait sursauter l'encoche (pour ne sursauter qu'une fois par salve).
     kick: Option<(Instant, u32)>,
     demo: Option<String>,
+    pub tools: crate::toolsui::Tools,
 }
 
 impl Extras {
@@ -90,6 +91,7 @@ impl Extras {
             screen_at: Instant::now() - Duration::from_secs(5),
             kick: None,
             demo: std::env::var("PERCH_DEMO").ok(),
+            tools: Default::default(),
         }
     }
 }
@@ -153,7 +155,17 @@ impl App {
             else { self.badge(Icon::Download, format!("Téléchargement interrompu · {}", short(&d.name, 30)), pal().warn, 4.0); }
         }
         if !self.x.progress.active().is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
-        if let Some(d) = self.x.demo.take() {
+        // démos des captures : PERCH_DEMO=lanceur:<recherche> ou minuteur (la vue reste ouverte)
+        if let Some(d) = self.x.demo.as_deref() && (d.starts_with("lanceur") || d == "minuteur") {
+            if d == "minuteur" {
+                if self.focus.current.is_none() { self.focus.set_current("ABC-123 Écran de connexion"); self.m.timer_mode = 1; self.m.timer_min = 40; }
+                self.view = View::Timer;
+            } else {
+                if self.view != View::Launcher { self.x.launch_q = d.strip_prefix("lanceur:").unwrap_or("").to_string(); }
+                self.view = View::Launcher;
+            }
+            self.entered = false; self.left_at = None;
+        } else if let Some(d) = self.x.demo.take() {
             if d == "pomo" { self.demo_pomo(); } else if d == "etirement" { self.badge(Icon::Stretch, "1 h 30 sans pause · lève-toi et étire-toi", ui::anim::STAND, 60.0); }
             else if d == "objectif" { self.m.confetti = Some(Instant::now()); self.badge(Icon::Check, "Objectif du jour atteint · 7h30", pal().ok, 60.0); }
             else if d == "silence" { self.m.dnd_until = now_ms() + 3_600_000; }
@@ -455,9 +467,9 @@ impl App {
     }
 
     pub(crate) fn launcher_view(&mut self, ui: &mut egui::Ui) {
-        self.header(ui, "Lanceur", "scripts, serveurs et dernières commandes");
+        self.header(ui, "Lanceur", "scripts, serveurs, commandes et outils");
         ui.add_space(6.0);
-        let r = ui.add(egui::TextEdit::singleline(&mut self.x.launch_q).hint_text(rt("Rechercher un script ou une commande…").color(FAINT))
+        let r = ui.add(egui::TextEdit::singleline(&mut self.x.launch_q).hint_text(rt("Rechercher un script, une commande, ou taper une IP…").color(FAINT))
             .font(reg(14.0)).desired_width(f32::INFINITY).margin(vec2(12.0, 8.0)));
         if self.want_focus { r.request_focus(); self.want_focus = false; }
         let q = perch::worklog::plan::fold(&self.x.launch_q);
@@ -467,6 +479,17 @@ impl App {
         // Entrée : le premier résultat (deux fois, comme un double clic, pour confirmer)
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(6.0);
+        // outils (IP, ping, port, UUID, mot de passe, décodage, réseau, pipette) : pastilles, ou carte selon la recherche
+        if self.x.launch_q.trim().is_empty() {
+            let top = ui.cursor().top();
+            self.tool_chips(ui);
+            ui.add_space(4.0);
+            self.x.tools.chips_h = ui.cursor().top() - top;
+        }
+        let took = self.tools_card(ui, enter);
+        if took { r.request_focus(); }
+        if self.x.tools.card_h > 0.0 { ui.add_space(4.0); }
+        let enter = enter && !took;
         let mut run: Option<(String, String, Option<String>)> = None;
         let mut copy: Option<String> = None;
         if enter {
@@ -478,7 +501,7 @@ impl App {
             }
         }
         egui::ScrollArea::vertical().id_salt("lanceur").max_height(320.0).auto_shrink([false, true]).show(ui, |ui| {
-            if scripts.is_empty() && cmds.is_empty() && self.pam_hosts_h() == 0.0 {
+            if scripts.is_empty() && cmds.is_empty() && self.pam_hosts_h() == 0.0 && self.x.tools.card_h == 0.0 {
                 ui.add_space(10.0);
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::hover());
@@ -589,7 +612,8 @@ impl App {
     pub(crate) fn launcher_h(&self) -> f32 {
         let (a, b) = (self.cfg.scripts.len(), self.x.cmds.len().min(30));
         let rows = a.div_ceil(3) as f32 * 62.0 + b as f32 * 30.0 + if a > 0 { 22.0 } else { 0.0 } + if b > 0 { 26.0 } else { 0.0 };
-        128.0 + (rows + self.pam_hosts_h()).clamp(60.0, 320.0)
+        let tools = if self.x.launch_q.trim().is_empty() { self.x.tools.chips_h.max(40.0) } else { self.x.tools.card_h };
+        128.0 + tools + (rows + self.pam_hosts_h()).clamp(if self.x.tools.card_h > 0.0 { 0.0 } else { 60.0 }, 320.0)
     }
 
     pub(crate) fn mirror_view(&mut self, ui: &mut egui::Ui) {

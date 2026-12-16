@@ -94,6 +94,19 @@ Une longue commande (build, tests…) finie depuis plus de 30 s s'affiche dans l
 
 Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (désactivable : `update_check`). L'accueil propose alors « Mettre à jour » : Perch télécharge `perch.exe`, vérifie son SHA-256 avec `perch.exe.sha256`, remplace l'exécutable et redémarre. Rien n'est installé sans clic, ni pendant un minuteur.
 
+## Nouveautés v0.12 (saisie rapide et outils)
+
+- **Saisie rapide** (onglet Minuteur) : fais glisser la règle sur une durée puis **Entrée** (ou « Saisir ») : ce temps, fini maintenant, part sur la tâche du moment par la même file que les réponses (l'extension le relève). Sans tâche choisie, Perch la demande d'abord.
+- **Outils du lanceur** : pastilles ou recherche directe.
+  - `10.0.0.5/24`, `10.0.0.5 255.255.255.0`, `2001:db8::/48` : calculatrice IP (réseau, masque, diffusion, plage d'hôtes, nombre d'hôtes ; IPv6 aussi). Clic sur une ligne = copier.
+  - `ping hôte`, `port hôte:443` : joignable ? (temps en ms). `réseau` : nom du PC, IP locale, Wi-Fi (SSID, signal), VPN, IP publique sur clic (api.ipify.org).
+  - `uuid`, `mdp` : UUID v4 et mot de passe (aléa du système, copié **hors historique** du presse-papiers, celui de Perch comme celui de Windows).
+  - `decode` : décode le dernier texte copié (JWT avec dates d'émission et d'expiration, JSON mis en forme, Base64, horodatage Unix, date ISO). Coller un JWT ou du JSON dans la recherche marche aussi.
+  - `pipette` : couleur sous le curseur en direct ; un clic n'importe où copie `#RRGGBB`, Échap annule.
+- **Serveurs CyberArk** : pastille « port SSH joignable » à côté de chaque serveur (test TCP toutes les 2 min, lanceur ouvert seulement).
+- **Notes** : chaque note est aussi ajoutée à `Documents\Perch\notes\AAAA-MM-JJ.md` (option `notes_md`).
+- **Son de concentration** : bruit brun ou pluie (bruit rose) généré par Perch pendant le travail d'un Pomodoro, coupé pendant les pauses ; lien facultatif (radio lo-fi) ouvert au début. Réglages : `focus_sound` (`""`, `brown`, `pink`), `focus_volume`, `focus_url`.
+
 ## Nouveautés v0.8 (design)
 
 - **Survol en onglets** : Accueil · Minuteur · Agenda · Fichiers · Presse-papiers · Lanceur. La pastille de l'onglet glisse ;
