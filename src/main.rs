@@ -17,6 +17,7 @@ mod pamui;
 mod integr;
 mod toolsui;
 mod compsui;
+mod gitlabui;
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};

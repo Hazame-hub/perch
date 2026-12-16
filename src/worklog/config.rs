@@ -74,6 +74,11 @@ pub struct Config {
     pub breaks_goal: u32,
     /// Petite courbe du débit réseau pendant un gros transfert.
     pub net_spark: bool,
+    /// GitLab : adresse https, jeton personnel `read_api` chiffré par Windows (« dpapi:… »), projets suivis
+    /// (« groupe/projet » ; vide = mes 8 projets les plus actifs).
+    pub gitlab_url: String,
+    pub gitlab_token: String,
+    pub gitlab_projects: Vec<String>,
     /// Se cacher (et différer la question) quand une appli est en plein écran ou en présentation.
     pub hide_fullscreen: bool,
     /// Appels : voyant micro/caméra, la question attend la fin de l'appel puis propose d'en saisir la durée.
@@ -136,6 +141,7 @@ impl Default for Config {
         Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), hotkey_work: "Ctrl+Alt+W".into(), hotkey_task: "Ctrl+Alt+T".into(), hotkey_pause: "Ctrl+Alt+P".into(), onboarded: false, english: false, coder_url: String::new(), coder_token: String::new(), update_check: true, notify: true, notify_port: super::notify::DEFAULT_PORT, ask_popup: false, ide: true, ide_nudge: true,
                notes_md: true, focus_sound: String::new(), focus_volume: 35, focus_url: String::new(), ssh_dots: true,
                zones: super::comps::default_zones(), eye_rest: true, focus_goal_min: 120, breaks_goal: 4, net_spark: true,
+               gitlab_url: String::new(), gitlab_token: String::new(), gitlab_projects: Vec::new(),
                hide_fullscreen: true, calls: true, hud: true, gestures: true, notifications: true, bluetooth: true, stats: true,
                screen: "primary".into(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
                theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,

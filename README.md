@@ -94,6 +94,10 @@ Une longue commande (build, tests…) finie depuis plus de 30 s s'affiche dans l
 
 Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (désactivable : `update_check`). L'accueil propose alors « Mettre à jour » : Perch télécharge `perch.exe`, vérifie son SHA-256 avec `perch.exe.sha256`, remplace l'exécutable et redémarre. Rien n'est installé sans clic, ni pendant un minuteur.
 
+## Nouveautés v0.14 (GitLab)
+
+- **Pipelines GitLab** : Réglages › GitLab, l'adresse (https://…) et un jeton personnel avec la portée `read_api` (enregistré chiffré par Windows, jamais réaffiché ; lecture seule). Perch suit **mes** pipelines des 3 dernières heures sur mes 8 projets les plus actifs (ou ceux de `gitlab_projects`, « groupe/projet ») : île repliée avec un point par étape, carte sur l'accueil (clic = ouvrir dans GitLab), badge vert ou rouge à la fin. Relevé toutes les 60 s, 15 s quand un pipeline tourne.
+
 ## Nouveautés v0.13 (petits composants)
 
 - **Anneaux d'activité** (accueil › Activité, ou Bilan › Activité) : saisi / objectif, concentration (minuteur et Pomodoro) / `focus_goal_min`, pauses / `breaks_goal`. Un anneau qui se ferme lâche une petite gerbe. Compteurs dans `rings.json`.

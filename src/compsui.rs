@@ -25,10 +25,11 @@ pub(crate) struct Comps {
     pub net: NetRate,
     /// Règle des fuseaux : minutes depuis (maintenant - 24 h), arrondi au quart d'heure.
     tz_v: Option<u32>,
+    pub gitlab: crate::gitlabui::Gitlab,
 }
 
 impl Comps {
-    pub fn new(ctx: &egui::Context) -> Comps {
+    pub fn new(cfg: &Config, ctx: &egui::Context) -> Comps {
         let c = ctx.clone();
         let mut pipes = Vec::new();
         if std::env::var("PERCH_DEMO").is_ok_and(|d| d == "pipeline") {
@@ -37,7 +38,7 @@ impl Comps {
                 stages: vec![st("build", "success"), st("test", "success"), st("scan", "running"), st("deploy", "created"), st("verify", "created")] }, Instant::now()));
         }
         Comps { day: Day::load(&data_dir().join("rings.json")), tick_at: 0, saved_at: 0, was_break: false, bursts: [None; 3], offer_breathe: false,
-                breathe: None, offered_for: 0, eye_since: 0, pipes, laps: Vec::new(), net: NetRate::start(move || c.request_repaint()), tz_v: None }
+                breathe: None, offered_for: 0, eye_since: 0, pipes, laps: Vec::new(), net: NetRate::start(move || c.request_repaint()), tz_v: None, gitlab: crate::gitlabui::Gitlab::start(cfg, ctx) }
     }
 }
 
@@ -126,7 +127,7 @@ impl App {
 
     /// Mises à jour reçues sur POST /pipeline : fin → badge vert ou rouge ; les finis partent après 10 min.
     fn pipe_tick(&mut self) {
-        while let Some(p) = self.notices.pop_pipe() {
+        while let Some(p) = self.notices.pop_pipe().or_else(|| self.x.comps.gitlab.q.pop_pipe()) {
             let old = self.x.comps.pipes.iter().position(|(q, _)| q.id == p.id && q.source == p.source);
             let was_running = old.map(|i| self.x.comps.pipes[i].0.running()).unwrap_or(true);
             if !p.running() && was_running {

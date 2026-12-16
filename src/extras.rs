@@ -93,7 +93,7 @@ impl Extras {
             kick: None,
             demo: std::env::var("PERCH_DEMO").ok(),
             tools: Default::default(),
-            comps: crate::compsui::Comps::new(ctx),
+            comps: crate::compsui::Comps::new(cfg, ctx),
         }
     }
 }
@@ -158,7 +158,8 @@ impl App {
         }
         if !self.x.progress.active().is_empty() { ctx.request_repaint_after(Duration::from_millis(500)); }
         // démos des captures : PERCH_DEMO=lanceur:<recherche> ou minuteur (la vue reste ouverte)
-        if let Some(d) = self.x.demo.clone() && (d.starts_with("lanceur") || d == "minuteur" || d == "chrono" || d == "activite" || d == "respirer") {
+        if let Some(d) = self.x.demo.clone() && (d.starts_with("lanceur") || d == "minuteur" || d == "chrono" || d == "activite" || d == "respirer" || d == "reglages") {
+            if d == "reglages" { self.view = View::Settings; self.entered = false; self.left_at = None; return; }
             let d = d.as_str();
             if d == "activite" {
                 if self.x.comps.day.focus_ms == 0 {
