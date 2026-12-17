@@ -10,6 +10,18 @@ use ui::{audio::Audio, bluetooth::{self, Bluetooth}, camera::Camera, display::{s
 /// Jauge de volume ou de luminosité : visible tant de temps après un changement.
 const HUD_SECS: f32 = 1.6;
 
+impl Extras {
+    pub fn press_reset(&mut self) { self.press = None; }
+    pub fn screen_pos(&self) -> Option<(i32, i32)> { self.screen }
+    pub fn set_screen_pos(&mut self, p: Option<(i32, i32)>) { self.screen = p; }
+    /// La place vient d'être choisie à la main : pas de recalcul tout de suite.
+    pub fn replace_soon(&mut self) { self.screen_at = Instant::now(); }
+    /// Recalculer la place à la prochaine image.
+    pub fn replace_now(&mut self) { self.screen = None; self.screen_at = Instant::now() - Duration::from_secs(5); }
+    /// PERCH_DEMO=deplacer : le voile « déplacer » est montré sans tenir de touche (captures).
+    pub fn demo_move(&self) -> bool { std::env::var("PERCH_DEMO").is_ok_and(|d| d == "deplacer") }
+}
+
 pub(crate) struct Extras {
     pub audio: Audio,
     pub bright: Brightness,
@@ -68,6 +80,8 @@ pub(crate) struct Extras {
     pub settings_q: String,
     /// souris / claviers USB ; dernière annonce d'appareil (genre, connecté, quand) ; animation en cours
     pub hid: ui::devices::Hid,
+    /// déplacer l'encoche à la souris (Ctrl+Alt + glisser)
+    pub mv: crate::moveui::Move,
     pub dev_last: Option<(ui::devices::Kind, bool, Instant)>,
     pub dev_anim: Option<(ui::devices::Kind, Option<u8>, bool)>,
 }
@@ -87,6 +101,7 @@ impl Extras {
             settings_q: String::new(),
             hid: if cfg.bluetooth { ui::devices::Hid::start(w(ctx)) } else { ui::devices::Hid::start(|| {}) },
             dev_last: None,
+            mv: Default::default(),
             dev_anim: None,
             bright: Brightness::start(w(ctx)),
             bt: if cfg.bluetooth { Bluetooth::start(w(ctx)) } else { Bluetooth::start(|| {}) },
@@ -318,7 +333,7 @@ impl App {
     /// Écran de l'encoche (config `screen`) : position en points pour OuterPosition. None = on garde le comportement
     /// d'origine (écran courant, hors Windows).
     pub(crate) fn place(&mut self, ctx: &egui::Context) -> bool {
-        if self.x.hidden { return true; }
+        if self.x.hidden || self.x.mv.dragging() { return true; }
         if self.x.screen_at.elapsed() < Duration::from_millis(500) { return self.x.screen.is_some(); }
         self.x.screen_at = Instant::now();
         let screens = display::screens();
@@ -329,10 +344,10 @@ impl App {
             n => n.parse::<usize>().ok().and_then(|i| screens.get(i.saturating_sub(1)).copied()),
         }.or_else(|| screens.iter().find(|s| s.primary).copied()).unwrap_or(screens[0]);
         let ppp = ctx.pixels_per_point();
-        let x = s.x + ((s.w as f32 - WIN.x * ppp) / 2.0) as i32;
-        if self.x.screen != Some((x, s.y)) {
-            self.x.screen = Some((x, s.y));
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(x as f32 / ppp, s.y as f32 / ppp)));
+        let (x, y) = self.spot(ctx, s);
+        if self.x.screen != Some((x, y)) {
+            self.x.screen = Some((x, y));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos2(x as f32 / ppp, y as f32 / ppp)));
         }
         true
     }

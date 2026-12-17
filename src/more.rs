@@ -75,7 +75,7 @@ pub(crate) struct More {
 
 /// Ce qui démarre quand la tâche est choisie.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work, Log(u32), Call }
+pub(crate) enum After { Nothing, Timer(Option<u32>), Pomodoro, Work, Log(u32), Call, Switch }
 
 impl More {
     /// Horloge des animations (secondes depuis le lancement).
@@ -717,7 +717,17 @@ impl App {
             ("Captures d'écran sur l'étagère", |c| &mut c.screenshots_to_shelf),
             ("Notes aussi dans un fichier Markdown du jour", |c| &mut c.notes_md),
         ];
-        if let Some(all) = sec(ui, "Affichage et calme", "couleurs, thème, theme, calm, langue, english, bluetooth, souris, airpods, animation", &look.map(|t| t.0)) {
+        if let Some(all) = sec(ui, "Affichage et calme", "couleurs, thème, theme, calm, langue, english, bluetooth, souris, airpods, animation, position, déplacer, move, centre", &look.map(|t| t.0)) {
+            if all || hit("position") || hit("déplacer") || hit("move") || hit("centre") {
+                ui.horizontal(|ui| {
+                    ui.label(rt("Position").font(reg(13.0)).color(SUB));
+                    let how = if self.cfg.move_keys.trim().is_empty() { tr("déplacement désactivé (move_keys)") }
+                        else { format!("{} + {}", self.cfg.move_keys, tr("glisser l'encoche pour la déplacer")) };
+                    ui.label(RichText::new(how).font(reg(12.5)).color(FAINT));
+                    if !self.cfg.positions.is_empty() && pill(ui, "Au centre", false, true).clicked() { self.recenter(); }
+                });
+                ui.add_space(4.0);
+            }
             if all || hit("Couleurs") {
                 ui.horizontal(|ui| {
                     for (id, name, p) in PALETTES {
@@ -744,7 +754,8 @@ impl App {
         if sec(ui, "Raccourcis clavier", "hotkey, shortcut, clavier, keyboard, commande, ctrl", &[]).is_some() {
             let rows = [(self.cfg.hotkey_cmd.clone(), "barre de commande : saisir, minuteur, serveur, outil"), (self.cfg.hotkey.clone(), "ouvrir Perch"),
                         (self.cfg.hotkey_work.clone(), "commencer / arrêter le travail"), (self.cfg.hotkey_task.clone(), "changer de tâche"),
-                        (self.cfg.hotkey_pause.clone(), "pause"), ("Ctrl+Z".into(), "annuler la dernière action (2 min)")];
+                        (self.cfg.hotkey_pause.clone(), "pause"), ("Ctrl+Z".into(), "annuler la dernière action (2 min)"),
+                        (format!("{} + glisser", self.cfg.move_keys), "déplacer Perch (double-clic : au centre)")];
             egui::Grid::new("raccourcis").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
                 for (k, what) in rows {
                     ui.label(rt(k).font(bold(12.5)).color(pal().accent));
@@ -752,7 +763,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.label(rt("à changer dans config.json (hotkey_cmd, hotkey…)").font(reg(11.0)).color(FAINT));
+            ui.label(rt("à changer dans config.json (hotkey_cmd, hotkey, move_keys…)").font(reg(11.0)).color(FAINT));
         }
 
         // ----- Intégrations -----
@@ -823,7 +834,7 @@ impl App {
     /// Ouvre « Sur quoi vas-tu travailler ? » ; `after` démarre ensuite (minuteur, Pomodoro).
     pub(crate) fn ask_task(&mut self, after: After) {
         self.m.after = after;
-        self.m.task_text = if after == After::Call { String::new() } else { self.focus.current.clone().unwrap_or_default() };
+        self.m.task_text = if matches!(after, After::Call | After::Switch) { String::new() } else { self.focus.current.clone().unwrap_or_default() };
         self.m.task_sel = 0;
         self.view = View::NewTask;
         self.want_focus = true;
@@ -833,6 +844,7 @@ impl App {
         let t = text.trim().to_string();
         if t.is_empty() { return; }
         if self.m.after == After::Call { self.m.after = After::Nothing; self.link_call(&t); return; }
+        if self.m.after == After::Switch { self.m.after = After::Nothing; self.view = View::Peek; self.switch_to(&t); return; }
         self.focus.set_current(&t);
         match self.m.after {
             After::Pomodoro => { self.view = View::Collapsed; self.pomo_start(); }
@@ -840,12 +852,12 @@ impl App {
             After::Nothing => self.island(Icon::Target, format!("Tâche · {}", short(&t, 34)), pal().accent),
             After::Work => { self.view = View::Collapsed; self.set_working(true); }
             After::Log(m) => { self.view = View::Timer; self.m.after = After::Nothing; self.quick_log(m); }
-            After::Call => {}
+            After::Call | After::Switch => {}
         }
         self.m.after = After::Nothing;
     }
     pub(crate) fn new_task_view(&mut self, ui: &mut egui::Ui) {
-        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question", After::Work => "le mode travail démarre juste après", After::Log(_) => "le temps de la règle y sera saisi juste après", After::Call => "le temps de l'appel y sera saisi à la fin, tout seul" };
+        let sub = match self.m.after { After::Pomodoro => "le Pomodoro démarre juste après", After::Timer(_) => "le minuteur démarre juste après", After::Nothing => "elle sera proposée à la prochaine question", After::Work => "le mode travail démarre juste après", After::Log(_) => "le temps de la règle y sera saisi juste après", After::Call => "le temps de l'appel y sera saisi à la fin, tout seul", After::Switch => "la tâche actuelle est mise de côté" };
         let title = if self.m.after == After::Call { "Pour quel ticket est cet appel ?" } else { "Sur quoi vas-tu travailler ?" };
         self.header(ui, title, sub);
         ui.add_space(6.0);
@@ -893,7 +905,7 @@ impl App {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) { pick = Some(q.clone()); }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir", After::Work => "Commencer", After::Log(_) => "Saisir", After::Call => "Lier" };
+            let go = match self.m.after { After::Pomodoro => "Lancer le Pomodoro", After::Timer(_) => "Lancer le minuteur", After::Nothing => "Définir", After::Work => "Commencer", After::Log(_) => "Saisir", After::Call => "Lier", After::Switch => "Passer à cette tâche" };
             if pill(ui, go, true, !q.is_empty()).clicked() { pick = Some(q.clone()); }
             if pill(ui, "Annuler", false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { self.view = View::Peek; }
             ui.label(rt("Entrée = ligne choisie · Ctrl+Entrée = texte tel quel").font(reg(11.0)).color(FAINT));

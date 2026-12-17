@@ -26,6 +26,7 @@ pub mod notes;
 pub mod palette;
 pub mod plan;
 pub mod pomodoro;
+pub mod position;
 pub mod progress;
 pub mod queue;
 pub mod reminder;

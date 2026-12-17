@@ -16,6 +16,8 @@ pub enum Cmd {
     Undo,
     Start(String),
     Stop,
+    /// l'encoche revient au centre, en haut de l'écran
+    Recenter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -63,6 +65,8 @@ pub fn parse(q: &str) -> Option<Cmd> {
         "revue" | "review" => return Some(Cmd::Go(Place::Review)),
         "calme" | "calm" if rest.is_empty() => return Some(Cmd::Calm),
         "annuler" | "undo" if rest.is_empty() => return Some(Cmd::Undo),
+        "recentrer" | "centrer" | "recenter" | "center" | "centre" if rest.is_empty() => return Some(Cmd::Recenter),
+        "position" if matches!(rest.to_lowercase().as_str(), "" | "d'origine" | "origine" | "reset" | "par défaut" | "par defaut" | "default") => return Some(Cmd::Recenter),
         "commencer" | "start" => return Some(Cmd::Start(rest.to_string())),
         "stop" | "arrêter" | "arreter" if rest.is_empty() => return Some(Cmd::Stop),
         _ => {}
@@ -100,6 +104,9 @@ mod tests {
         assert_eq!(parse("agenda -3"), Some(Cmd::Day(-3)));
         assert_eq!(parse("Santé"), Some(Cmd::Go(Place::Health)));
         assert_eq!(parse("annuler"), Some(Cmd::Undo));
+        assert_eq!(parse("recentrer"), Some(Cmd::Recenter));
+        assert_eq!(parse("position reset"), Some(Cmd::Recenter));
+        assert_eq!(parse("position ABC-1"), None);
         assert_eq!(parse("192.168.1.0/24"), None);
         assert_eq!(parse("ping host"), None);
         assert_eq!(parse("web01"), None);

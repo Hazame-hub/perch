@@ -97,6 +97,7 @@ impl App {
             Cmd::Go(p) => (Icon::Gear, tr(match p { Place::Settings => "Ouvrir les réglages", Place::Health => "Ouvrir la page Santé", Place::Notes => "Ouvrir les notes", Place::Clips => "Ouvrir le presse-papiers", Place::Activity => "Ouvrir l'activité", Place::Files => "Ouvrir l'étagère", Place::Timer => "Ouvrir le minuteur", Place::Review => "Revoir les saisies" })),
             Cmd::Calm => (Icon::Moon, tr(if self.cfg.calm { "Quitter le mode calme" } else { "Passer en mode calme" })),
             Cmd::Undo => (Icon::Reset, match self.can_undo() { Some(u) => format!("{} : {}", tr("Annuler"), short(&u.label, 40)), None => tr("Rien à annuler") }),
+            Cmd::Recenter => (Icon::Reset, tr("Remettre Perch au centre")),
             Cmd::Start(t) => (Icon::Play, if t.is_empty() { tr("Commencer (choisir la tâche)") } else { format!("{} {}", tr("Commencer sur"), short(t, 40)) }),
             Cmd::Stop => (Icon::Stop, tr("Arrêter le travail")),
         }
@@ -154,6 +155,7 @@ impl App {
             Cmd::Start(t) => {
                 if t.is_empty() { self.ask_task(more::After::Work); } else { self.focus.set_current(&t); self.view = View::Collapsed; self.set_working(true); }
             }
+            Cmd::Recenter => { self.view = View::Collapsed; self.recenter(); }
             Cmd::Stop => { self.view = View::Collapsed; if self.focus.run.is_some() { self.stop_run(); } self.set_working(false); }
         }
     }
