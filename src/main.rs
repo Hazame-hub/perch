@@ -305,6 +305,47 @@ impl App {
             self.island(Icon::Target, format!("Minuteur lancé · {}", short(&t, 30)), pal().pink);
         }
     }
+    /// Enregistre un morceau de minuteur terminé (mise de côté, changement de tâche).
+    fn log_segment(&mut self, seg: Option<(i64, i64, String)>) {
+        if let Some((a, b, t)) = seg {
+            match self.queue.push(a, b, &t) {
+                Ok(_) => { self.logged(a, b, &t); self.last_pending = self.queue.pending().len(); }
+                Err(e) => self.toast(format!("Erreur : {e}"), pal().warn, 5.0),
+            }
+            self.sched.since = b;
+        }
+    }
+    /// Met la tâche en cours de côté pour la reprendre plus tard (son temps est enregistré).
+    pub(crate) fn park_task(&mut self) {
+        let seg = self.focus.park(now_ms());
+        let t = self.focus.parked.first().map(|p| p.text.clone()).unwrap_or_default();
+        self.log_segment(seg);
+        self.island(Icon::Pause, format!("En attente · {}", short(&t, 32)), pal().warn);
+    }
+    /// Passe à une autre tâche (nouvelle ou en attente) : l'actuelle est mise de côté, le minuteur repart sur la nouvelle.
+    pub(crate) fn switch_to(&mut self, text: &str) {
+        if !self.working { self.set_working(true); }
+        let seg = self.focus.switch(now_ms(), text);
+        self.log_segment(seg);
+        self.island(Icon::Next, format!("Reprise · {}", short(text, 32)), pal().pink);
+    }
+    /// Tâches en attente : un clic reprend, clic droit oublie.
+    pub(crate) fn parked_row(&mut self, ui: &mut egui::Ui) {
+        let parked = self.focus.parked.clone();
+        if parked.is_empty() { return; }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.label(rt("En attente").font(reg(11.5)).color(SUB));
+            for p in &parked {
+                let mins = p.done_ms / 60_000;
+                let lab = if mins > 0 { format!("{} · {}", short(&p.text, 24), dur(mins * 60)) } else { short(&p.text, 28) };
+                let b = ui.add(egui::Button::new(rt(lab).font(reg(12.5))).fill(FIELD).corner_radius(12)).hover_tr("Reprendre (clic droit : oublier)");
+                if b.clicked() { self.switch_to(&p.text); }
+                if b.secondary_clicked() { self.focus.forget_parked(&p.text); }
+            }
+        });
+    }
     fn stop_run(&mut self) {
         let now = now_ms();
         match self.focus.stop(now) {
