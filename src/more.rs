@@ -717,7 +717,17 @@ impl App {
             ("Captures d'écran sur l'étagère", |c| &mut c.screenshots_to_shelf),
             ("Notes aussi dans un fichier Markdown du jour", |c| &mut c.notes_md),
         ];
-        if let Some(all) = sec(ui, "Affichage et calme", "couleurs, thème, theme, calm, langue, english, bluetooth, souris, airpods, animation", &look.map(|t| t.0)) {
+        if let Some(all) = sec(ui, "Affichage et calme", "couleurs, thème, theme, calm, langue, english, bluetooth, souris, airpods, animation, position, déplacer, move, centre", &look.map(|t| t.0)) {
+            if all || hit("position") || hit("déplacer") || hit("move") || hit("centre") {
+                ui.horizontal(|ui| {
+                    ui.label(rt("Position").font(reg(13.0)).color(SUB));
+                    let how = if self.cfg.move_keys.trim().is_empty() { tr("déplacement désactivé (move_keys)") }
+                        else { format!("{} + {}", self.cfg.move_keys, tr("glisser l'encoche pour la déplacer")) };
+                    ui.label(RichText::new(how).font(reg(12.5)).color(FAINT));
+                    if !self.cfg.positions.is_empty() && pill(ui, "Au centre", false, true).clicked() { self.recenter(); }
+                });
+                ui.add_space(4.0);
+            }
             if all || hit("Couleurs") {
                 ui.horizontal(|ui| {
                     for (id, name, p) in PALETTES {
@@ -744,7 +754,8 @@ impl App {
         if sec(ui, "Raccourcis clavier", "hotkey, shortcut, clavier, keyboard, commande, ctrl", &[]).is_some() {
             let rows = [(self.cfg.hotkey_cmd.clone(), "barre de commande : saisir, minuteur, serveur, outil"), (self.cfg.hotkey.clone(), "ouvrir Perch"),
                         (self.cfg.hotkey_work.clone(), "commencer / arrêter le travail"), (self.cfg.hotkey_task.clone(), "changer de tâche"),
-                        (self.cfg.hotkey_pause.clone(), "pause"), ("Ctrl+Z".into(), "annuler la dernière action (2 min)")];
+                        (self.cfg.hotkey_pause.clone(), "pause"), ("Ctrl+Z".into(), "annuler la dernière action (2 min)"),
+                        (format!("{} + glisser", self.cfg.move_keys), "déplacer Perch (double-clic : au centre)")];
             egui::Grid::new("raccourcis").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
                 for (k, what) in rows {
                     ui.label(rt(k).font(bold(12.5)).color(pal().accent));
@@ -752,7 +763,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.label(rt("à changer dans config.json (hotkey_cmd, hotkey…)").font(reg(11.0)).color(FAINT));
+            ui.label(rt("à changer dans config.json (hotkey_cmd, hotkey, move_keys…)").font(reg(11.0)).color(FAINT));
         }
 
         // ----- Intégrations -----

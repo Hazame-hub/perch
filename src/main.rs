@@ -19,6 +19,7 @@ mod toolsui;
 mod compsui;
 mod gitlabui;
 mod polish;
+mod moveui;
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -697,6 +698,9 @@ impl eframe::App for App {
             let pass = global.is_some() && !inside && !matches!(self.view, View::Ask);
             if self.passthrough != Some(pass) { self.passthrough = Some(pass); ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(pass)); }
         }
+        // Ctrl+Alt tenu sur l'encoche : glisser la déplace (rien ne s'ouvre, les boutons ne reçoivent pas le clic)
+        let moving_mode = self.move_tick(&ctx, inside);
+        if moving_mode { ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::PointerButton { .. }))); }
         // la question ne prend le clavier que quand on vient sur l'encoche
         if inside && !self.was_inside && self.view == View::Ask { ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
         self.was_inside = inside;
@@ -704,6 +708,7 @@ impl eframe::App for App {
         if inside && ctx.input(|i| i.pointer.secondary_clicked()) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
         if inside {
             self.left_at = None;
+            if moving_mode { self.hover_since = Some(Instant::now()); }
             if in_final { self.entered = true; }
             let since = *self.hover_since.get_or_insert_with(Instant::now);
             // survol volontaire seulement : un passage de souris vers les onglets du navigateur n'ouvre rien
@@ -743,7 +748,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
-        self.gestures(root, shape, inside);
+        if !moving_mode { self.gestures(root, shape, inside); } else { self.x.press_reset(); }
         self.tab_keys(&ctx, inside);
         paint_notch(root.painter(), shape);
         self.attention_outline(root.painter(), shape, 1.0);
@@ -758,6 +763,8 @@ impl eframe::App for App {
         let mut child = root.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_opacity(settle * settle);
         child.set_clip_rect(shape);
+        // pendant le déplacement, les boutons sous le voile ne réagissent pas
+        if moving_mode { child.disable(); }
         let measure = matches!(self.view, View::Peek | View::Timer | View::Activity | View::Breathe);
         if settle > 0.05 || measure {
             let top = child.cursor().top();
@@ -799,6 +806,7 @@ impl eframe::App for App {
             if measure { self.m.measured = Some((self.view, child.min_rect().bottom() - top)); }
         }
         self.inline_toast(&ctx, shape);
+        self.move_overlay(&ctx, root.painter(), shape);
         self.day_line(&root.painter().with_clip_rect(shape), shape);
         hand_cursor(&ctx);
 

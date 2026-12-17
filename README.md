@@ -94,6 +94,13 @@ Une longue commande (build, tests…) finie depuis plus de 30 s s'affiche dans l
 
 Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (désactivable : `update_check`). L'accueil propose alors « Mettre à jour » : Perch télécharge `perch.exe`, vérifie son SHA-256 avec `perch.exe.sha256`, remplace l'exécutable et redémarre. Rien n'est installé sans clic, ni pendant un minuteur.
 
+## Nouveautés v0.16.1 (déplacer l'encoche)
+
+- **Déplacer Perch** : tiens `Ctrl+Alt` sur l'encoche (elle affiche « Glisser pour déplacer »), puis clique-glisse. Aimants au centre et contre le haut ; la fenêtre reste toujours entière dans l'écran. Lâchée sur un autre écran, l'encoche y reste.
+- La position est retenue **pour chaque écran** (`positions` dans config.json) et survit aux redémarrages.
+- **Revenir au centre** : `Ctrl+Alt` + double-clic sur l'encoche, `recentrer` dans la barre de commandes, ou « Au centre » dans Réglages › Affichage.
+- Touches réglables avec `move_keys` (« Ctrl+Alt », « Alt », « Shift+Alt », « Win+Alt » ; vide = jamais).
+
 ## Nouveautés v0.16 (clavier d'abord, annuler, agenda, calme)
 
 - **Barre de commandes** : `Ctrl+Alt+K` ouvre Perch, tape puis Entrée. `30 ABC-123 revue` (saisir 30 min), `timer 25`, `pomo`, `note …`, `ssh <serveur>`, `hier` / `demain` / `agenda -3`, `réglages`, `santé`, `calme`, `annuler`, `start ABC-123`, `stop`.
