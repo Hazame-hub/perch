@@ -43,7 +43,8 @@ pub fn pixel_under_cursor() -> Option<(i32, i32, [u8; 3])> {
 pub fn mouse_down() -> bool { key(0x01) }
 pub fn esc_down() -> bool { key(0x1B) }
 
-fn key(_vk: i32) -> bool {
+/// Touche (code virtuel Windows) enfoncée en ce moment, quelle que soit la fenêtre active.
+pub fn key(_vk: i32) -> bool {
     #[cfg(windows)]
     unsafe { (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(_vk) as u16 & 0x8000) != 0 }
     #[cfg(not(windows))]

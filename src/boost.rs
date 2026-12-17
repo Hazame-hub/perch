@@ -5,12 +5,12 @@ use super::*;
 pub(crate) const VSCODE_TITLE: &str = r#""window.title": "${activeEditorShort}${separator}${rootName}${separator}${activeRepositoryBranchName}${separator}${remoteName}${separator}${appName}""#;
 
 /// Raccourcis en plus de celui de la question.
-pub(crate) struct Keys { pub work: Hotkey, pub task: Hotkey, pub pause: Hotkey }
+pub(crate) struct Keys { pub work: Hotkey, pub task: Hotkey, pub pause: Hotkey, pub cmd: Hotkey }
 
 impl Keys {
     pub fn start(cfg: &Config, ctx: &egui::Context) -> Keys {
         let w = |s: &str| { let c = ctx.clone(); Hotkey::start(s, move || c.request_repaint()) };
-        Keys { work: w(&cfg.hotkey_work), task: w(&cfg.hotkey_task), pause: w(&cfg.hotkey_pause) }
+        Keys { work: w(&cfg.hotkey_work), task: w(&cfg.hotkey_task), pause: w(&cfg.hotkey_pause), cmd: w(&cfg.hotkey_cmd) }
     }
 }
 
@@ -79,7 +79,7 @@ impl App {
         while let Some(n) = self.notices.pop() {
             self.badge(Icon::Terminal, n.text(), if n.ok() { pal().ok } else { pal().warn }, 6.0);
         }
-        let errs: Vec<String> = [&self.keys.work, &self.keys.task, &self.keys.pause].iter().filter_map(|k| k.error.lock().unwrap().take()).collect();
+        let errs: Vec<String> = [&self.keys.work, &self.keys.task, &self.keys.pause, &self.keys.cmd].iter().filter_map(|k| k.error.lock().unwrap().take()).collect();
         if !errs.is_empty() { self.toast(errs.join(" · "), pal().warn, 6.0); }
         if focus { self.want_focus = true; ctx.send_viewport_cmd(egui::ViewportCommand::Focus); }
     }

@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod bluetooth;
 pub mod camera;
+pub mod devices;
 pub mod display;
 pub mod files;
 pub mod icons;

@@ -10,6 +10,7 @@
 //! Chaque requête doit porter « X-WLP: 1 » et une Origin chrome-extension://… ou moz-extension://… (ou l'id exact si configuré).
 pub mod call;
 pub mod coder;
+pub mod commands;
 pub mod comps;
 pub mod config;
 pub mod focus;
@@ -25,6 +26,7 @@ pub mod notes;
 pub mod palette;
 pub mod plan;
 pub mod pomodoro;
+pub mod position;
 pub mod progress;
 pub mod queue;
 pub mod reminder;

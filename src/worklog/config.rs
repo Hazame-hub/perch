@@ -74,6 +74,10 @@ pub struct Config {
     pub breaks_goal: u32,
     /// Petite courbe du débit réseau pendant un gros transfert.
     pub net_spark: bool,
+    /// Mode calme : seulement ce qui me concerne (réveil, réunion, clé, alertes), pas d'animations, moins de relevés.
+    pub calm: bool,
+    /// Raccourci de la barre de commandes (lanceur), « Ctrl+Alt+K » par défaut.
+    pub hotkey_cmd: String,
     /// GitLab : adresse https, jeton personnel `read_api` chiffré par Windows (« dpapi:… »), projets suivis
     /// (« groupe/projet » ; vide = mes 8 projets les plus actifs).
     pub gitlab_url: String,
@@ -95,6 +99,10 @@ pub struct Config {
     pub stats: bool,
     /// Écran de l'encoche : "primary" (défaut), "mouse" (suit la souris) ou "1", "2"… (numéro d'écran).
     pub screen: String,
+    /// Touches à tenir pour déplacer l'encoche à la souris (« Ctrl+Alt » par défaut). Vide = jamais.
+    pub move_keys: String,
+    /// Position choisie à la souris, pour chaque écran (clé : « 1920x1080@0,0 »). Absente = centrée en haut.
+    pub positions: std::collections::BTreeMap<String, super::position::Pos>,
     /// Couleurs de l'égaliseur prises dans la pochette.
     pub album_colors: bool,
     /// Météo (open-meteo.com) : envoie ces coordonnées à ce service. null = désactivée.
@@ -140,10 +148,10 @@ impl Default for Config {
     fn default() -> Self {
         Self { interval_min: 20, port: super::DEFAULT_PORT, extension_id: String::new(), idle_reset_min: 15, day_start_h: 7, day_end_h: 20, music: true, clipboard: true, hotkey: "Ctrl+Alt+Space".into(), hotkey_work: "Ctrl+Alt+W".into(), hotkey_task: "Ctrl+Alt+T".into(), hotkey_pause: "Ctrl+Alt+P".into(), onboarded: false, english: false, coder_url: String::new(), coder_token: String::new(), update_check: true, notify: true, notify_port: super::notify::DEFAULT_PORT, ask_popup: false, ide: true, ide_nudge: true,
                notes_md: true, focus_sound: String::new(), focus_volume: 35, focus_url: String::new(), ssh_dots: true,
-               zones: super::comps::default_zones(), eye_rest: true, focus_goal_min: 120, breaks_goal: 4, net_spark: true,
+               zones: super::comps::default_zones(), eye_rest: true, focus_goal_min: 120, breaks_goal: 4, net_spark: true, calm: false, hotkey_cmd: "Ctrl+Alt+K".into(),
                gitlab_url: String::new(), gitlab_token: String::new(), gitlab_projects: Vec::new(),
                hide_fullscreen: true, calls: true, hud: true, gestures: true, notifications: true, bluetooth: true, stats: true,
-               screen: "primary".into(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
+               screen: "primary".into(), move_keys: "Ctrl+Alt".into(), positions: Default::default(), album_colors: true, weather: None, lyrics: false, scripts: Vec::new(), shell_history: true,
                theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,
                day_summary: true, day_goal_min: 450, pomodoro_min: 25, break_min: 5, long_break_min: 15, long_break_every: 4, vpn: true, vpn_check: String::new(),
                charge_animation: true, ics_url: String::new(), call_autolog: true, meeting_tickets: Default::default(), confluence_links: Default::default(),

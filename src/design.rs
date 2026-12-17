@@ -187,6 +187,7 @@ impl App {
 
     pub(crate) fn home(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 8.0;
+        self.undo_row(ui);
         self.call_row(ui);
         self.update_row(ui);
         self.live_meeting(ui);
@@ -196,6 +197,7 @@ impl App {
             // une seule commande : Commencer (choix de la tâche) / Arrêter ; le minuteur n'apparaît ici que s'il tourne
             if self.focus.run.is_some() || self.m.pomo.is_some() { self.focus_block(ui); ui.add_space(4.0); }
             self.worklog_block(ui, true);
+            self.parked_row(ui);
             if self.working {
                 ui.add_space(2.0);
                 let w = ui.available_width();
@@ -664,8 +666,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let l = ui.add(egui::Label::new(rt(short(&key, 18)).font(bold(22.0))).sense(egui::Sense::click())).hover_tr("Changer de tâche");
-                if l.clicked() { self.ask_task(more::After::Nothing); }
+                let l = ui.add(egui::Label::new(rt(short(&key, 18)).font(bold(22.0))).sense(egui::Sense::click())).hover_tr("Passer à une autre tâche (celle-ci est mise de côté)");
+                if l.clicked() { self.ask_task(more::After::Switch); }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.label(rt(format!("{} {}", tr("depuis"), hm(r.start))).font(reg(12.5)).color(SUB));
@@ -703,6 +705,8 @@ impl App {
             ui.label(rt(txt).font(bold(13.5)).color(col));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if yellow_pill(ui, Some(Icon::Check), "Terminer", true).hover_tr("Arrêter le minuteur et enregistrer ce temps").clicked() { self.stop_run(); }
+                if icons::button(ui, Icon::Next, 16.0, "Passer à une autre tâche").clicked() { self.ask_task(more::After::Switch); }
+                if icons::button(ui, Icon::Pause, 16.0, "Mettre de côté (enregistre ce temps, reprise en un clic)").clicked() { self.park_task(); }
             });
         });
     }
