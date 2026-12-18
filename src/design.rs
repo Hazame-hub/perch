@@ -188,6 +188,7 @@ impl App {
     pub(crate) fn home(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 8.0;
         self.undo_row(ui);
+        self.rec_row(ui);
         self.call_row(ui);
         self.update_row(ui);
         self.live_meeting(ui);

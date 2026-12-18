@@ -64,6 +64,8 @@ pub(crate) struct Extras {
     kick: Option<(Instant, u32)>,
     demo: Option<String>,
     pub tools: crate::toolsui::Tools,
+    /// enregistrement de l'écran (vidéo ou GIF)
+    pub rec: crate::recui::Rec,
     pub comps: crate::compsui::Comps,
     /// Teams vu par l'accessibilité : micro coupé dans Teams, fenêtre de la réunion
     pub teams: ui::teams::Teams,
@@ -102,6 +104,7 @@ impl Extras {
             hid: if cfg.bluetooth { ui::devices::Hid::start(w(ctx)) } else { ui::devices::Hid::start(|| {}) },
             dev_last: None,
             mv: Default::default(),
+            rec: Default::default(),
             dev_anim: None,
             bright: Brightness::start(w(ctx)),
             bt: if cfg.bluetooth { Bluetooth::start(w(ctx)) } else { Bluetooth::start(|| {}) },
@@ -206,6 +209,19 @@ impl App {
         if let Some(d) = self.x.demo.clone() {
             static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
             let t0 = *T0.get_or_init(Instant::now);
+            // enregistrement de l'écran (image de synthèse hors Windows) ; « enregistrement:accueil » ouvre l'accueil
+            if let Some(rest) = d.strip_prefix("enregistrement") {
+                if self.x.rec.cur.is_none() && self.x.rec.last.is_none() {
+                    let a = ui::rec::Area { x: 0, y: 0, w: 1280, h: 720, window: None };
+                    let p = std::env::temp_dir().join("perch-demo.gif");
+                    let c = ctx.clone();
+                    self.x.rec.cur = Some(ui::rec::start(a, perch::worklog::rec::Format::Gif, p, true, 640, move || c.request_repaint()));
+                }
+                if rest == ":accueil" { self.view = View::Peek; self.entered = false; self.left_at = None; }
+                if rest == ":fin" && self.x.rec.cur.as_ref().is_some_and(|r| r.secs() >= 3) { self.rec_stop(); }
+                if rest == ":fin" && self.x.rec.last.is_some() { self.view = View::Peek; self.entered = false; self.left_at = None; }
+                return;
+            }
             if d == "sante" { self.view = View::Health; self.entered = false; self.left_at = None; return; }
             if let Some(n) = d.strip_prefix("agenda:") { self.x.agenda_day = n.parse().unwrap_or(0); self.view = View::Agenda; self.entered = false; self.left_at = None; return; }
             if let Some(q) = d.strip_prefix("reglages:") { self.x.settings_q = q.to_string(); self.view = View::Settings; self.entered = false; self.left_at = None; return; }

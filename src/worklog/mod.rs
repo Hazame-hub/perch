@@ -29,6 +29,7 @@ pub mod pomodoro;
 pub mod position;
 pub mod progress;
 pub mod queue;
+pub mod rec;
 pub mod reminder;
 pub mod schedule;
 pub mod shelf;
