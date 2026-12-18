@@ -1,1 +1,3 @@
 target/
+# données créées par une exécution locale (LOCALAPPDATA vide)
+/Perch/

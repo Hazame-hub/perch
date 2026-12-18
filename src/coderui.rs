@@ -13,7 +13,8 @@ pub(crate) struct Coder {
     /// (adresse, jeton déchiffré) : en mémoire seulement.
     creds: Arc<Mutex<Option<(String, String)>>>,
     kick: Arc<AtomicBool>,
-    pub cli: Option<Cli>,
+    /// CLI trouvé : recherché à nouveau toutes les 5 min tant qu'il manque (VS Code peut le télécharger plus tard).
+    cli: Arc<Mutex<Option<Cli>>>,
     warned: Vec<(String, i64)>,
     pub url_edit: String,
     pub token_edit: String,
@@ -66,25 +67,31 @@ pub(crate) fn find_cli() -> Option<Cli> {
 }
 
 /// Lance le CLI sans fenêtre, 20 s au plus. Ok(sortie) si le code de retour est 0.
+/// Les sorties sont lues dans des fils pendant que le CLI tourne : `coder list --output json` dépasse vite les
+/// 4 Ko du tuyau Windows, et un CLI qui attend qu'on le lise ne se termine jamais.
 fn run_cli(cli: &Cli, args: &[&str]) -> Result<String, String> {
+    use std::io::Read;
     let mut c = std::process::Command::new(&cli.exe);
     if let Some(d) = &cli.config { c.arg("--global-config").arg(d); }
     c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
     let mut child = c.spawn().map_err(|e| format!("CLI Coder : {e}"))?;
+    let drain = |r: Option<Box<dyn Read + Send>>| std::thread::spawn(move || { let mut b = Vec::new(); if let Some(mut r) = r { let _ = r.read_to_end(&mut b); } b });
+    let out_t = drain(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let err_t = drain(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let t0 = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if t0.elapsed() > Duration::from_secs(20) => { let _ = child.kill(); return Err("CLI Coder : pas de réponse".into()); }
+            Ok(Some(st)) => break st,
+            Ok(None) if t0.elapsed() > Duration::from_secs(20) => { let _ = child.kill(); let _ = child.wait(); return Err("CLI Coder : pas de réponse".into()); }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => return Err(format!("CLI Coder : {e}")),
         }
-    }
-    let out = child.wait_with_output().map_err(|e| format!("CLI Coder : {e}"))?;
-    if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) }
+    };
+    let (out, err) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
+    if status.success() { Ok(String::from_utf8_lossy(&out).into_owned()) }
     else {
-        let err = String::from_utf8_lossy(&out.stderr);
+        let err = String::from_utf8_lossy(&err);
         let line = err.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("erreur");
         Err(if line.to_lowercase().contains("login") || line.contains("401") { "CLI Coder pas connecté : lance « coder login »".into() } else { format!("CLI Coder : {}", short(line, 80)) })
     }
@@ -99,13 +106,21 @@ impl Coder {
     pub fn start(cfg: &Config, ctx: &egui::Context) -> Coder {
         let creds = Arc::new(Mutex::new(None));
         if coder::url_ok(&cfg.coder_url) && let Some(t) = decrypt(&cfg.coder_token) { *creds.lock().unwrap() = Some((cfg.coder_url.trim().to_string(), t)); }
-        let cli = find_cli();
+        let cli = Arc::new(Mutex::new(find_cli()));
         let c = Coder { st: Default::default(), creds, kick: Arc::new(AtomicBool::new(true)), cli: cli.clone(), warned: Vec::new(), url_edit: cfg.coder_url.clone(), token_edit: String::new() };
         let (st, creds, kick, ctx) = (c.st.clone(), c.creds.clone(), c.kick.clone(), ctx.clone());
         let _ = std::thread::Builder::new().name("perch-coder".into()).spawn(move || {
             let mut last = Instant::now() - Duration::from_secs(3600);
+            let mut searched = Instant::now();
             loop {
                 std::thread::sleep(Duration::from_secs(2));
+                // CLI absent (ou supprimé depuis) : on le cherche à nouveau toutes les 5 min, sans redémarrer Perch
+                if searched.elapsed() >= Duration::from_secs(300) {
+                    searched = Instant::now();
+                    let mut g = cli.lock().unwrap();
+                    if g.as_ref().is_none_or(|c| !c.exe.is_file()) { *g = find_cli(); if g.is_some() { kick.store(true, Ordering::SeqCst); } }
+                }
+                let cli = cli.lock().unwrap().clone();
                 let due = kick.swap(false, Ordering::SeqCst) || last.elapsed() >= Duration::from_secs(120);
                 let api = creds.lock().unwrap().clone();
                 if !due || (api.is_none() && cli.is_none()) { continue; }
@@ -129,12 +144,13 @@ impl Coder {
         });
         c
     }
-    pub fn configured(&self) -> bool { self.creds.lock().unwrap().is_some() || self.cli.is_some() }
+    pub fn configured(&self) -> bool { self.creds.lock().unwrap().is_some() || self.cli().is_some() }
+    pub fn cli(&self) -> Option<Cli> { self.cli.lock().unwrap().clone() }
 
     /// +1 h (dans un fil) ; la liste est relue juste après.
     pub fn extend(&self, w: &Ws, to: i64, done: impl FnOnce(Result<(), String>) + Send + 'static) {
         let api = self.creds.lock().unwrap().clone();
-        let cli = self.cli.clone();
+        let cli = self.cli();
         if api.is_none() && cli.is_none() { return; }
         let (id, name, kick) = (w.id.clone(), w.name.clone(), self.kick.clone());
         let _ = std::thread::spawn(move || {
@@ -214,7 +230,7 @@ impl App {
     pub(crate) fn coder_settings(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         let has_token = !self.cfg.coder_token.is_empty();
-        if let Some(c) = &self.coder.cli && !has_token {
+        if let Some(c) = &self.coder.cli() && !has_token {
             ui.horizontal(|ui| {
                 ui.label(rt("Coder").font(reg(13.0)).color(SUB));
                 let (d, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
@@ -251,5 +267,21 @@ impl App {
             }
         });
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Une sortie bien plus grosse que le tuyau (4 Ko sous Windows, 64 Ko sous Linux) ne bloque pas le CLI.
+    #[test]
+    fn grosse_sortie_sans_blocage() {
+        #[cfg(windows)] let (exe, args) = ("powershell", vec!["-NoProfile", "-Command", "[Console]::Out.Write('a' * 300000)"]);
+        #[cfg(not(windows))] let (exe, args) = ("sh", vec!["-c", "head -c 300000 /dev/zero | tr '\\0' a"]);
+        let cli = Cli { exe: exe.into(), config: None, host: None };
+        let t0 = Instant::now();
+        let out = run_cli(&cli, &args).unwrap();
+        assert!(out.len() >= 300_000, "{}", out.len());
+        assert!(t0.elapsed() < Duration::from_secs(15));
     }
 }

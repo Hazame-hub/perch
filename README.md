@@ -245,7 +245,7 @@ Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (d
 |---|---|---|
 | `interval_min` | 20 | minutes entre deux questions (5 à 240) |
 | `port` | 47821 | port local, à reporter dans l'extension s'il change |
-| `extension_id` | `""` | id de l'extension (chrome://extensions) ; vide = toute extension Chrome/Edge/Firefox (sous Firefox : l'UUID interne de about:debugging) |
+| `extension_id` | `""` | extensions reliées, ids séparés par des virgules (Chrome : id de chrome://extensions ; Firefox : UUID interne de about:debugging). Vide = la première extension qui appelle Perch est retenue ; une autre est refusée jusqu'à « Autoriser » dans l'encoche. « Oublier » dans Réglages → Intégrations remet à zéro |
 | `idle_reset_min` | 15 | inactivité qui clôt la période |
 | `day_start_h` / `day_end_h` | 7 / 20 | plage horaire des questions |
 | `hotkey` | `"Ctrl+Alt+Space"` | raccourci global de la question (Ctrl, Alt, Shift, Win + Space, A–Z, 0–9, F1–F24) ; `""` = aucun |

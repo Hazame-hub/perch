@@ -272,3 +272,42 @@ fn origine_firefox() {
     assert!(!server::origin_ok(Some("moz-extension://autre"), "abcdefghijklmnop"));
     assert!(!server::origin_ok(Some("https://moz-extension.example"), ""));
 }
+
+#[test]
+fn appairage_premiere_extension_puis_autorisation() {
+    let d = tmp("pair");
+    let pairing = server::Pairing::default();
+    let srv = server::start(0, Queue::open(d.join("q.jsonl")), Plans::open(d.join("plan.json")),
+        server::Opts { name: "t".into(), pairing: pairing.clone(), ..Default::default() }).unwrap();
+    let p = srv.addr.port();
+    let a = [("X-WLP", "1"), ("Origin", "chrome-extension://premiere")];
+    let b = [("X-WLP", "1"), ("Origin", "moz-extension://0f5c1d6e-2222")];
+    // la première extension est retenue, et à enregistrer
+    assert_eq!(http(p, "GET", "/wlp/v1/ping", &a, "").0, 200);
+    assert_eq!(pairing.take_changed().as_deref(), Some("premiere"));
+    assert_eq!(pairing.take_changed(), None);
+    // une autre est refusée et attend une réponse
+    assert_eq!(http(p, "GET", "/wlp/v1/ping", &b, "").0, 403);
+    assert_eq!(pairing.0.lock().unwrap().pending.as_deref(), Some("0f5c1d6e-2222"));
+    pairing.answer(false);
+    assert_eq!(http(p, "GET", "/wlp/v1/ping", &b, "").0, 403);
+    pairing.answer(true);
+    assert_eq!(http(p, "GET", "/wlp/v1/ping", &b, "").0, 200);
+    assert_eq!(http(p, "GET", "/wlp/v1/ping", &a, "").0, 200);
+    assert_eq!(pairing.take_changed().as_deref(), Some("premiere,0f5c1d6e-2222"));
+    // oublier : la suivante est retenue à la place
+    pairing.forget();
+    assert_eq!(pairing.take_changed().as_deref(), Some(""));
+    assert_eq!(http(p, "GET", "/wlp/v1/ping", &b, "").0, 200);
+    assert_eq!(http(p, "GET", "/wlp/v1/ping", &a, "").0, 403);
+}
+
+#[test]
+fn appairage_depuis_la_config() {
+    let d = tmp("pair2");
+    let srv = server::start(0, Queue::open(d.join("q.jsonl")), Plans::open(d.join("plan.json")),
+        server::Opts { extension_id: "un, deux".into(), name: "t".into(), ..Default::default() }).unwrap();
+    let p = srv.addr.port();
+    assert_eq!(http(p, "GET", "/wlp/v1/ping", &[("X-WLP", "1"), ("Origin", "chrome-extension://deux")], "").0, 200);
+    assert_eq!(http(p, "GET", "/wlp/v1/ping", &[("X-WLP", "1"), ("Origin", "chrome-extension://trois")], "").0, 403);
+}

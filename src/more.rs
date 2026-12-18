@@ -768,7 +768,7 @@ impl App {
 
         // ----- Intégrations -----
         let ssh: [Tog; 1] = [("Serveurs CyberArk : pastille « joignable »", |c| &mut c.ssh_dots)];
-        if let Some(all) = sec(ui, "Intégrations", "coder, gitlab, cyberark, pamssh, ssh, rdp, ics, agenda, calendrier, vpn, serveur, token", &ssh.map(|t| t.0)) {
+        if let Some(all) = sec(ui, "Intégrations", "coder, gitlab, cyberark, pamssh, ssh, rdp, ics, agenda, calendrier, vpn, serveur, token, extension, planner", &ssh.map(|t| t.0)) {
             if all || hit("Serveur à tester") {
                 ui.horizontal(|ui| {
                     ui.label(rt("Serveur à tester").font(reg(13.0)).color(SUB));
@@ -783,7 +783,8 @@ impl App {
             if all || hit("ics") || hit("agenda") || hit("calendrier") { if self.ics_settings(ui) { changed = true; } ui.add_space(6.0); }
             if all || hit("cyberark") || hit("pamssh") || hit("ssh") || hit("rdp") { self.pam_settings(ui); if toggles(self, ui, true, &ssh) { changed = true; } ui.add_space(6.0); }
             if all || hit("gitlab") { if self.gitlab_settings(ui) { changed = true; } ui.add_space(6.0); }
-            if all || hit("coder") { if self.coder_settings(ui) { changed = true; } }
+            if all || hit("coder") { if self.coder_settings(ui) { changed = true; } ui.add_space(6.0); }
+            if all || hit("extension") || hit("planner") { self.pair_settings(ui); }
         }
 
         // pied : guide, et la page Santé (un peu cachée)

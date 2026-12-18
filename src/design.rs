@@ -208,6 +208,7 @@ impl App {
         if let Some(m) = self.music() { card(ui, |ui| self.media_block(ui, &m)); }
         self.coder_card(ui);
         self.pam_card(ui);
+        self.pair_card(ui);
         let half = (ui.available_width() - 8.0) / 2.0;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;

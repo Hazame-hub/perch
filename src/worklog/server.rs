@@ -13,10 +13,65 @@ pub struct Server { pub addr: SocketAddr }
 pub static LAST_OK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 #[derive(Clone, Default)]
-pub struct Opts { pub extension_id: String, pub name: String, pub progress: super::progress::Progress }
+pub struct Opts { pub extension_id: String, pub name: String, pub progress: super::progress::Progress, pub pairing: Pairing }
+
+/// Extensions reliées à Perch. Vide au départ : la première extension qui appelle est retenue, les suivantes
+/// sont refusées jusqu'à ce qu'on les autorise dans l'encoche (une version dézippée dans un autre dossier
+/// change d'id sous Chrome ; Firefox a un uuid par profil). `ids` vient de `extension_id` (ids séparés par des virgules).
+#[derive(Clone, Default)]
+pub struct Pairing(pub std::sync::Arc<std::sync::Mutex<PairState>>);
+
+#[derive(Default, Debug)]
+pub struct PairState {
+    pub ids: Vec<String>,
+    /// Dernière extension inconnue refusée : l'encoche propose de l'autoriser.
+    pub pending: Option<String>,
+    /// `ids` a changé (première extension retenue) : à enregistrer dans config.json.
+    pub changed: bool,
+}
+
+impl Pairing {
+    pub fn new(extension_id: &str) -> Pairing {
+        let p = Pairing::default();
+        p.0.lock().unwrap().ids = split_ids(extension_id);
+        p
+    }
+    /// Ok si l'origine est admise ; retient la première extension si aucune n'est encore reliée.
+    pub fn check(&self, origin: Option<&str>) -> bool {
+        let Some(o) = origin else { return true }; // voir origin_ok
+        let Some(id) = ext_id(o) else { return false };
+        let mut g = self.0.lock().unwrap();
+        if g.ids.is_empty() { g.ids.push(id); g.changed = true; return true; }
+        if g.ids.contains(&id) { return true; }
+        g.pending = Some(id);
+        false
+    }
+    /// Autorise (ou refuse) l'extension en attente.
+    pub fn answer(&self, allow: bool) {
+        let mut g = self.0.lock().unwrap();
+        if let Some(id) = g.pending.take() && allow && !g.ids.contains(&id) { g.ids.push(id); g.changed = true; }
+    }
+    /// Oublie toutes les extensions : la prochaine qui appelle est retenue.
+    pub fn forget(&self) { let mut g = self.0.lock().unwrap(); g.ids.clear(); g.pending = None; g.changed = true; }
+    /// Nouvelle valeur de `extension_id` si elle a changé depuis le dernier appel.
+    pub fn take_changed(&self) -> Option<String> {
+        let mut g = self.0.lock().unwrap();
+        std::mem::take(&mut g.changed).then(|| g.ids.join(","))
+    }
+}
+
+fn split_ids(s: &str) -> Vec<String> { s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect() }
+
+fn ext_id(o: &str) -> Option<String> {
+    o.strip_prefix("chrome-extension://").or_else(|| o.strip_prefix("moz-extension://")).or_else(|| o.strip_prefix("extension://"))
+        .map(|id| id.trim_end_matches('/').to_string()).filter(|id| !id.is_empty())
+}
 
 /// Lie 127.0.0.1:port (0 = port libre, pour les tests) et sert dans un fil dédié.
-pub fn start(port: u16, queue: Queue, plans: Plans, opts: Opts) -> std::io::Result<Server> {
+pub fn start(port: u16, queue: Queue, plans: Plans, mut opts: Opts) -> std::io::Result<Server> {
+    // ids déjà connus (config) : complétés dans l'objet d'appairage partagé avec l'encoche
+    { let mut g = opts.pairing.0.lock().unwrap(); for id in split_ids(&opts.extension_id) { if !g.ids.contains(&id) { g.ids.push(id); } } }
+    opts.extension_id.clear();
     let l = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     let addr = l.local_addr()?;
     std::thread::Builder::new().name("wlp-server".into()).spawn(move || {
@@ -62,17 +117,17 @@ fn send(mut s: &TcpStream, code: u16, body: serde_json::Value) -> std::io::Resul
     s.flush()
 }
 
-/// Origine admise : l'extension (id exact si configuré, sinon toute extension Chrome/Edge/Firefox).
+/// Origine admise pour une liste d'ids fixe (ids séparés par des virgules ; vide = toute extension). Le serveur, lui,
+/// passe par `Pairing::check`, qui retient la première extension.
 /// Firefox envoie « moz-extension://<uuid> », un uuid tiré au hasard à l'installation (propre à chaque profil) :
 /// « extension_id » peut aussi recevoir cet uuid (about:debugging → Ce Firefox → UUID interne).
 /// Sans en-tête Origin (certaines versions de Chrome l'omettent pour une extension qui a la permission
 /// d'hôte), on accepte : une page web envoie toujours Origin, et l'en-tête X-WLP lui impose un pré-vol refusé.
 pub fn origin_ok(origin: Option<&str>, extension_id: &str) -> bool {
-    let ext = |o: &str| o.strip_prefix("chrome-extension://").or_else(|| o.strip_prefix("moz-extension://")).or_else(|| o.strip_prefix("extension://")).map(|id| id.trim_end_matches('/').to_string());
     match origin {
         None => true,
-        Some(o) => match ext(o) {
-            Some(id) => extension_id.is_empty() || id == extension_id,
+        Some(o) => match ext_id(o) {
+            Some(id) => { let ids = split_ids(extension_id); ids.is_empty() || ids.contains(&id) }
             None => false,
         },
     }
@@ -98,7 +153,7 @@ fn handle(s: TcpStream, q: &Queue, p: &Plans, o: &Opts) -> std::io::Result<()> {
     // Défense contre le « DNS rebinding » : seul l'hôte local est accepté.
     let why = if !host_ok(r.header("host")) { Some("hôte") }
         else if r.header("x-wlp").map(str::trim) != Some("1") { Some("en-tête X-WLP") }
-        else if !origin_ok(r.header("origin"), &o.extension_id) { Some("origine") }
+        else if !o.pairing.check(r.header("origin")) { Some("origine") }
         else { None };
     if let Some(why) = why {
         log_refus(why, &r);
