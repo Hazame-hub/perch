@@ -684,6 +684,16 @@ const DICT: &[(&str, &str)] = &[
     ("Stylet", "Pen"),
     ("Appareil", "Device"),
     ("déconnecté", "disconnected"),
+    ("Une autre extension veut se relier à Perch · survole pour répondre", "Another extension wants to connect to Perch · hover to answer"),
+    ("Nouvelle version du planner, ou autre navigateur ? Autorise-la seulement si c'est la tienne.", "New planner version, or another browser? Only allow it if it's yours."),
+    ("pas encore reliée : la première qui appelle Perch sera retenue", "not connected yet: the first one that calls Perch will be kept"),
+    ("La prochaine extension qui appelle Perch sera reliée à la place", "The next extension that calls Perch will be connected instead"),
+    ("Autre extension", "Other extension"),
+    ("Extension reliée", "Extension connected"),
+    ("Autoriser", "Allow"),
+    ("Refuser", "Deny"),
+    ("Oublier", "Forget"),
+    ("reliée", "connected"),
 ];
 
 fn sorted() -> &'static Vec<(&'static str, &'static str)> {

@@ -21,6 +21,7 @@ mod gitlabui;
 mod polish;
 mod moveui;
 mod recui;
+mod pairui;
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -1580,7 +1581,9 @@ fn main() -> eframe::Result {
     let queue = Queue::open(dir.join("queue.jsonl"));
     let plans = Plans::open(dir.join("plan.json"));
     let progress = perch::worklog::progress::Progress::default();
-    let status = match server::start(cfg.port, queue.clone(), plans.clone(), server::Opts { extension_id: cfg.extension_id.clone(), name: "Perch".into(), progress: progress.clone() }) {
+    let pairing = server::Pairing::new(&cfg.extension_id);
+    let _ = pairui::PAIRING.set(pairing.clone());
+    let status = match server::start(cfg.port, queue.clone(), plans.clone(), server::Opts { extension_id: cfg.extension_id.clone(), name: "Perch".into(), progress: progress.clone(), pairing }) {
         Ok(s) => format!("relève sur {}", s.addr),
         Err(e) => format!("port {} indisponible : {e}", cfg.port),
     };

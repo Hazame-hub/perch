@@ -23,6 +23,8 @@ impl Extras {
 }
 
 pub(crate) struct Extras {
+    /// Extension refusée déjà signalée (une pastille par extension).
+    pub pair_seen: Option<String>,
     pub audio: Audio,
     pub bright: Brightness,
     pub bt: Bluetooth,
@@ -91,7 +93,7 @@ pub(crate) struct Extras {
 impl Extras {
     pub fn new(cfg: &Config, ctx: &egui::Context, progress: Progress) -> Extras {
         let w = |c: &egui::Context| { let c = c.clone(); move || c.request_repaint() };
-        Extras {
+        Extras { pair_seen: None,
             audio: Audio::start(w(ctx)),
             teams: ui::teams::Teams::start(w(ctx)),
             joined: None,

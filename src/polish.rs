@@ -349,7 +349,7 @@ impl App {
             rows.push((s, "GitLab", d, Some(("Réglages", 2))));
         }
         {
-            let (s, d) = if self.coder.cli.is_some() { (0, tr("CLI Coder trouvé")) } else if self.cfg.coder_token.is_empty() { (3, tr("pas configuré")) } else { (0, tr("jeton enregistré")) };
+            let (s, d) = if self.coder.cli().is_some() { (0, tr("CLI Coder trouvé")) } else if self.cfg.coder_token.is_empty() { (3, tr("pas configuré")) } else { (0, tr("jeton enregistré")) };
             rows.push((s, "Coder", d, None));
         }
         rows.push(match self.x.notifs.access() {
