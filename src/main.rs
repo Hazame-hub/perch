@@ -20,6 +20,7 @@ mod compsui;
 mod gitlabui;
 mod polish;
 mod moveui;
+mod recui;
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2, pos2, vec2};
@@ -533,6 +534,7 @@ impl App {
                     let w = ctx.fonts_mut(|f| f.layout_no_wrap(t.text.clone(), reg(13.5), INK).size().x);
                     vec2((w + 70.0).clamp(220.0, 620.0), 38.0)
                 }
+                None if self.x.rec.busy() => vec2(if self.x.rec.countdown_or_pick() { 340.0 } else { 300.0 }, 34.0),
                 None if self.focus.run.is_some() || self.m.pomo.is_some() || self.soon().is_some() || self.running_pipe().is_some() || self.net_busy().is_some() || self.in_call() || !self.x.progress.active().is_empty() || self.dnd_on() => vec2(320.0 + self.minis().len() as f32 * App::MINI_W, 34.0),
                 None => vec2(if media { 250.0 } else { 220.0 }, 34.0),
             },
@@ -922,6 +924,7 @@ impl App {
 
     /// Activité principale de l'encoche repliée.
     fn collapsed_main(&mut self, ui: &mut egui::Ui) {
+        if self.rec_collapsed(ui) { return; }
         if self.call_collapsed(ui) { return; }
         if self.pomo_collapsed(ui) { return; }
         if let Some(end) = self.ask_waiting {

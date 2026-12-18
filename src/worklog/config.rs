@@ -138,6 +138,13 @@ pub struct Config {
     pub vpn_check: String,
     /// Animation de charge quand on branche le portable.
     pub charge_animation: bool,
+    /// Enregistrement de l'écran : format (« mp4 » ou « gif »), pointeur visible, largeur maximale d'un GIF,
+    /// dossier (vide = Vidéos\Perch) et raccourci (démarrer / arrêter).
+    pub rec_format: String,
+    pub rec_cursor: bool,
+    pub rec_gif_width: u32,
+    pub rec_dir: String,
+    pub hotkey_rec: String,
 }
 
 /// Lieu de la météo : `{"name": "Paris", "lat": 48.857, "lon": 2.352}`.
@@ -155,7 +162,8 @@ impl Default for Config {
                theme: "vif".into(), alarm_sound: true, pause_music_in_calls: true, detect_ticket: true, focus_quiet: true, screenshots_to_shelf: true,
                day_summary: true, day_goal_min: 450, pomodoro_min: 25, break_min: 5, long_break_min: 15, long_break_every: 4, vpn: true, vpn_check: String::new(),
                charge_animation: true, ics_url: String::new(), call_autolog: true, meeting_tickets: Default::default(), confluence_links: Default::default(),
-               jira_alerts: true, pomo_dnd: true, windows_dnd: true }
+               jira_alerts: true, pomo_dnd: true, windows_dnd: true,
+               rec_format: "mp4".into(), rec_cursor: true, rec_gif_width: 960, rec_dir: String::new(), hotkey_rec: "Ctrl+Alt+R".into() }
     }
 }
 

@@ -58,7 +58,7 @@ impl Tools {
 }
 
 /// Ce que la recherche du lanceur demande.
-enum Q { Ip(ipcalc::Calc), Hint(Icon, &'static str, &'static str), Ping(String), Port(String, u16), Uuid, Pwd, Decode(Option<String>, bool), Net, Picker, Zones }
+enum Q { Rec(Option<perch::worklog::rec::Format>), Ip(ipcalc::Calc), Hint(Icon, &'static str, &'static str), Ping(String), Port(String, u16), Uuid, Pwd, Decode(Option<String>, bool), Net, Picker, Zones }
 
 fn parse_q(q: &str, clip: impl FnOnce() -> Option<String>) -> Option<Q> {
     let t = q.trim();
@@ -66,6 +66,7 @@ fn parse_q(q: &str, clip: impl FnOnce() -> Option<String>) -> Option<Q> {
     let lower = t.to_lowercase();
     let (first, rest) = match lower.split_once(char::is_whitespace) { Some((a, b)) => (a.to_string(), b.trim().to_string()), None => (lower.clone(), String::new()) };
     let rest_raw = t.split_once(char::is_whitespace).map(|x| x.1.trim().to_string()).unwrap_or_default();
+    if let Some(f) = crate::recui::query(&first) { return Some(Q::Rec(f)); }
     Some(match first.as_str() {
         "ip" | "cidr" | "subnet" | "sous-réseau" => match ipcalc::parse(&rest) {
             Some(c) => Q::Ip(c),
@@ -91,7 +92,8 @@ fn parse_q(q: &str, clip: impl FnOnce() -> Option<String>) -> Option<Q> {
     })
 }
 
-const CHIPS: [(Icon, &str, &str); 9] = [
+const CHIPS: [(Icon, &str, &str); 10] = [
+    (Icon::Rec, "Enregistrer l'écran", "rec"),
     (Icon::Globe, "IP", "ip "), (Icon::Bolt, "Ping", "ping "), (Icon::Lock, "Port", "port "), (Icon::Key, "Mot de passe", "mdp"),
     (Icon::Plus, "UUID", "uuid"), (Icon::Clip, "Décoder", "decode"), (Icon::Wifi, "Réseau", "réseau"), (Icon::Drop, "Pipette", "pipette"),
     (Icon::Clock, "Fuseaux", "fuseaux"),
@@ -291,6 +293,7 @@ impl App {
                 }
                 Q::Net => { self.net_card(ui, &ctx); }
                 Q::Picker => { self.picker_card(ui); }
+                Q::Rec(f) => { took = self.rec_card(ui, f, enter); }
                 Q::Zones => { took = self.zones_card(ui, enter); }
             }
             });
@@ -453,6 +456,9 @@ mod tests {
         assert!(matches!(parse_q("uuid", || None), Some(Q::Uuid)));
         assert!(matches!(parse_q("decode", || Some("1700000000".into())), Some(Q::Decode(Some(_), true))));
         assert!(matches!(parse_q("Pipette", || None), Some(Q::Picker)));
+        assert!(matches!(parse_q("gif", || None), Some(Q::Rec(Some(perch::worklog::rec::Format::Gif)))));
+        assert!(matches!(parse_q("rec", || None), Some(Q::Rec(None))));
+        assert!(matches!(parse_q("Vidéo", || None), Some(Q::Rec(Some(perch::worklog::rec::Format::Mp4)))));
         assert!(parse_q("git status", || None).is_none());
         assert!(parse_q("", || None).is_none());
     }

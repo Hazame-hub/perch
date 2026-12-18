@@ -97,6 +97,13 @@ Une longue commande (build, tests…) finie depuis plus de 30 s s'affiche dans l
 
 Perch regarde toutes les 6 h s'il existe une Release plus récente sur GitHub (désactivable : `update_check`). L'accueil propose alors « Mettre à jour » : Perch télécharge `perch.exe`, vérifie son SHA-256 avec `perch.exe.sha256`, remplace l'exécutable et redémarre. Rien n'est installé sans clic, ni pendant un minuteur.
 
+## Nouveautés v0.17 (enregistrer l'écran)
+- **Vidéo MP4 ou GIF animé** : `rec`, `gif` ou `vidéo` dans le lanceur (Ctrl+Alt+K), pastille « Enregistrer l'écran », ou **Ctrl+Alt+R** (`hotkey_rec`).
+- **Fenêtre ou zone** : un voile couvre l'écran ; survoler surligne une fenêtre (clic = cette fenêtre, suivie si elle bouge), glisser dessine une zone, Entrée = l'écran entier, Échap = annuler. « Tout l'écran » : l'écran où est la souris.
+- Compte à rebours 3-2-1 dans l'encoche, puis pastille rouge et temps ; Ctrl+Alt+R ou « Arrêter » (accueil) termine. Un fin cadre rouge entoure la zone ; ni lui ni Perch n'apparaissent dans l'enregistrement (Windows 10 2004+).
+- MP4 : H.264 par Media Foundation (intégré à Windows), 24 images/s, taille réelle, 1 h max. GIF : 12 images/s, largeur 640/960/1280 px, seules les parties qui changent sont écrites, 5 min max.
+- Fichiers dans `Vidéos\Perch` (`rec_dir`), posés sur l'étagère ; « Copier » met le fichier dans le presse-papiers (Ctrl+V dans Teams, un mail, un ticket). Réglages : `rec_format`, `rec_cursor`, `rec_gif_width`. Rien n'est envoyé nulle part. Pas de son.
+
 ## Nouveautés v0.16.1 (déplacer l'encoche)
 
 - **Déplacer Perch** : tiens `Ctrl+Alt` sur l'encoche (elle affiche « Glisser pour déplacer »), puis clique-glisse. Aimants au centre et contre le haut ; la fenêtre reste toujours entière dans l'écran. Lâchée sur un autre écran, l'encoche y reste.

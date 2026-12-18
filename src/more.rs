@@ -751,10 +751,10 @@ impl App {
         }
 
         // ----- Raccourcis -----
-        if sec(ui, "Raccourcis clavier", "hotkey, shortcut, clavier, keyboard, commande, ctrl", &[]).is_some() {
+        if sec(ui, "Raccourcis clavier", "hotkey, shortcut, clavier, keyboard, commande, ctrl, enregistrer, record, gif", &[]).is_some() {
             let rows = [(self.cfg.hotkey_cmd.clone(), "barre de commande : saisir, minuteur, serveur, outil"), (self.cfg.hotkey.clone(), "ouvrir Perch"),
                         (self.cfg.hotkey_work.clone(), "commencer / arrêter le travail"), (self.cfg.hotkey_task.clone(), "changer de tâche"),
-                        (self.cfg.hotkey_pause.clone(), "pause"), ("Ctrl+Z".into(), "annuler la dernière action (2 min)"),
+                        (self.cfg.hotkey_pause.clone(), "pause"), (self.cfg.hotkey_rec.clone(), "enregistrer l'écran (vidéo ou GIF) / arrêter"), ("Ctrl+Z".into(), "annuler la dernière action (2 min)"),
                         (format!("{} + glisser", self.cfg.move_keys), "déplacer Perch (double-clic : au centre)")];
             egui::Grid::new("raccourcis").num_columns(2).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
                 for (k, what) in rows {

@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 pub enum Icon { Alarm, Play, Pause, Next, Prev, Edit, List, Break, Check, Circle, Stop, Calendar, Target, Note, Clip, Back, Close,
     Volume, Mute, Sun, Mic, MicOff, Cam, File, Terminal, Mirror, Download, Bell, Headset,
     Bolt, Gear, Lock, Chart, Tomato, Plus, Reset, Stretch, Moon, Globe, Key, Drop, Wifi, Wave, Eye, Rings, Breath, Flag, Clock,
-    Mouse, Keyboard, Buds, Speaker, Phone, Gamepad, Watch }
+    Mouse, Keyboard, Buds, Speaker, Phone, Gamepad, Watch, Rec }
 
 fn tri(p: &egui::Painter, a: Pos2, b: Pos2, c: Pos2, col: Color32) {
     p.add(Shape::convex_polygon(vec![a, b, c], col, Stroke::NONE));
@@ -120,6 +120,11 @@ pub fn paint(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
         // appareils : dessin fixe (l'animation est dans ui::anim::device)
         Icon::Mouse | Icon::Keyboard | Icon::Buds | Icon::Speaker | Icon::Phone | Icon::Gamepad | Icon::Watch => {
             if let Some(k) = crate::ui::anim::kind_of(icon) { crate::ui::anim::device(p, r, k, 10.0, col, None); }
+        }
+        Icon::Rec => {
+            // enregistrement : anneau fin et point plein, comme le bouton d'enregistrement d'écran d'iOS
+            p.circle_stroke(c, 0.42 * s, Stroke::new(0.09 * s, col));
+            p.circle_filled(c, 0.24 * s, col);
         }
         Icon::Headset => {
             let pts: Vec<Pos2> = (0..=12).map(|i| { let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0); c + vec2(0.32 * s * a.cos(), 0.06 * s + 0.32 * s * a.sin()) }).collect();

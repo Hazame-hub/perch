@@ -5,12 +5,12 @@ use super::*;
 pub(crate) const VSCODE_TITLE: &str = r#""window.title": "${activeEditorShort}${separator}${rootName}${separator}${activeRepositoryBranchName}${separator}${remoteName}${separator}${appName}""#;
 
 /// Raccourcis en plus de celui de la question.
-pub(crate) struct Keys { pub work: Hotkey, pub task: Hotkey, pub pause: Hotkey, pub cmd: Hotkey }
+pub(crate) struct Keys { pub work: Hotkey, pub task: Hotkey, pub pause: Hotkey, pub cmd: Hotkey, pub rec: Hotkey }
 
 impl Keys {
     pub fn start(cfg: &Config, ctx: &egui::Context) -> Keys {
         let w = |s: &str| { let c = ctx.clone(); Hotkey::start(s, move || c.request_repaint()) };
-        Keys { work: w(&cfg.hotkey_work), task: w(&cfg.hotkey_task), pause: w(&cfg.hotkey_pause), cmd: w(&cfg.hotkey_cmd) }
+        Keys { work: w(&cfg.hotkey_work), task: w(&cfg.hotkey_task), pause: w(&cfg.hotkey_pause), cmd: w(&cfg.hotkey_cmd), rec: w(&cfg.hotkey_rec) }
     }
 }
 
@@ -72,6 +72,7 @@ impl App {
         self.coder_tick();
         self.pam_tick();
         self.focus_sound_tick();
+        self.rec_tick(ctx);
         self.comps_tick();
         self.stretch_tick();
         self.integr_tick();
